@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import CORS_ORIGINS, ENABLE_API_DOCS
-from app.routers import agent, metrics, uploads, visualize
+from app.routers import agent, internal, metrics, uploads, visualize
 from app.services.indexer import start_background_indexer
 from app.services.retention import start_background_retention
 
@@ -66,6 +66,7 @@ app.include_router(agent.router)
 app.include_router(uploads.router)
 app.include_router(visualize.router)
 app.include_router(metrics.router)
+app.include_router(internal.router)
 
 
 @app.get("/health", tags=["health"])

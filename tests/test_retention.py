@@ -1,8 +1,8 @@
-"""Retention (Round 2, contract part 28).
+"""Retention and the deleted-account purge route (Round 2, contract parts 28-29).
 
-The cut-offs, file deletion and the job loop run without a database. The SQL
-runs against a real one at the bottom (CI, or agent-test.sh), and those tests
-skip without a migrated database.
+The cut-offs, file deletion, the job loop and the route's guard run without a
+database. The SQL runs against a real one at the bottom (CI, or agent-test.sh),
+and those tests skip without a migrated database.
 """
 import os
 import time
@@ -10,12 +10,18 @@ from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app import security
+from app.main import app
+from app.routers import internal
 from app.services import retention, storage_service
 
 NOW = datetime(2026, 11, 28, 3, 0, tzinfo=timezone.utc)
+TOKEN = {"X-Service-Token": "test-service-token"}
 DAY = 86400
+client = TestClient(app)
 
 
 @pytest.fixture
@@ -188,6 +194,55 @@ def test_the_loop_runs_daily_and_survives_a_failed_run(monkeypatch):
     assert outcomes == []
 
 
+# ── the purge route's guard (purge_user mocked) ─────────────────────────────
+
+@pytest.fixture
+def purged(monkeypatch):
+    calls = []
+
+    def fake(user_id):
+        calls.append(user_id)
+        return {"chats": 0, "generations": 0, "room_uploads": 0}
+
+    monkeypatch.setattr(internal, "purge_user", fake)
+    return calls
+
+
+def test_purge_needs_the_service_token(purged):
+    assert client.delete("/internal/users/u1/data").status_code == 401
+    assert client.delete("/internal/users/u1/data",
+                         headers={"X-Service-Token": "wrong"}).status_code == 401
+    # The token is checked before the id, so the route can't be probed without it.
+    assert client.delete("/internal/users/anon:x/data").status_code == 401
+    assert purged == []
+
+
+def test_purge_is_closed_when_no_token_is_configured(purged, monkeypatch):
+    monkeypatch.setattr(security, "INTERNAL_SERVICE_TOKEN", "")
+    assert client.delete("/internal/users/u1/data", headers=TOKEN).status_code == 503
+    assert purged == []
+
+
+def test_purge_answers_204_without_a_body(purged):
+    res = client.delete("/internal/users/cmuau44mz0000yxqmyjgtup90/data", headers=TOKEN)
+    assert res.status_code == 204 and res.content == b""
+    assert purged == ["cmuau44mz0000yxqmyjgtup90"]
+
+
+@pytest.mark.parametrize("bad", ["anon:0123abcd", "a" * 129, "u%201", "u.1", "u%27--"])
+def test_purge_takes_only_account_ids(purged, bad):
+    assert client.delete(f"/internal/users/{bad}/data", headers=TOKEN).status_code == 422
+    assert purged == []
+
+
+def test_purge_answers_503_while_images_remain(monkeypatch):
+    def fake(user_id):
+        raise retention.ImagesNotDeleted("2 stored images not deleted")
+
+    monkeypatch.setattr(internal, "purge_user", fake)
+    assert client.delete("/internal/users/u1/data", headers=TOKEN).status_code == 503
+
+
 # ── against a real database (CI, or agent-test.sh) ──────────────────────────
 
 def _pg():
@@ -320,6 +375,51 @@ def test_an_image_that_cannot_be_deleted_keeps_its_row_until_a_later_run(db, sta
     with db.connect() as conn:
         retention.apply_retention(conn)
     assert _ids(db, "generations") == set()
+
+
+def test_purge_deletes_one_accounts_data_and_leaves_others_alone(db, static_dir):
+    with db.begin() as c:
+        _chat(c, "rt-c-a", "rt-user-a", 0)
+        _chat(c, "rt-c-b", "rt-user-b", 0)
+        _gen(c, "rt-g-a", "rt-user-a", 0, "generations/rt-g-a.jpg", static_dir)
+        _gen(c, "rt-g-a-failed", "rt-user-a", 0, None)
+        _gen(c, "rt-g-b", "rt-user-b", 0, "generations/rt-g-b.jpg", static_dir)
+        _room(c, "rt-r-a", "rt-user-a", 0, static_dir)
+        _room(c, "rt-r-b", "rt-user-b", 0, static_dir)
+
+    res = client.delete("/internal/users/rt-user-a/data", headers=TOKEN)
+    assert res.status_code == 204
+
+    assert _ids(db, "chat_sessions") == {"rt-c-b"}
+    assert _ids(db, "generations") == {"rt-g-b"}
+    assert _ids(db, "room_uploads") == {"rt-r-b"}
+    assert _files(static_dir) == {"generations/rt-g-b.jpg", "uploads/rt-r-b.png"}
+
+    # Idempotent: the backend retries nightly until it gets a 2xx.
+    again = client.delete("/internal/users/rt-user-a/data", headers=TOKEN)
+    assert again.status_code == 204
+    assert retention.purge_user("rt-user-a") == {"chats": 0, "generations": 0, "room_uploads": 0}
+    assert _ids(db, "generations") == {"rt-g-b"}
+
+
+def test_purge_keeps_rows_whose_image_survived_and_a_retry_finishes(db, static_dir, monkeypatch):
+    with db.begin() as c:
+        _chat(c, "rt-c-a", "rt-user-a", 0)
+        _gen(c, "rt-g-a", "rt-user-a", 0, "generations/rt-g-a.jpg", static_dir)
+        _room(c, "rt-r-a", "rt-user-a", 0, static_dir)
+
+    def down(key):
+        raise OSError("storage unreachable")
+
+    monkeypatch.setattr(retention, "delete_image", down)
+    assert client.delete("/internal/users/rt-user-a/data", headers=TOKEN).status_code == 503
+    assert _ids(db, "chat_sessions") == set()
+    assert _ids(db, "generations") == {"rt-g-a"} and _ids(db, "room_uploads") == {"rt-r-a"}
+
+    monkeypatch.setattr(retention, "delete_image", storage_service.delete_image)
+    assert client.delete("/internal/users/rt-user-a/data", headers=TOKEN).status_code == 204
+    assert _ids(db, "generations") == set() and _ids(db, "room_uploads") == set()
+    assert _files(static_dir) == set()
 
 
 def test_only_one_process_runs_the_job_at_a_time(db):
