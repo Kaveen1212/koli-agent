@@ -22,7 +22,11 @@ def require_service_token(
         raise HTTPException(
             status_code=503, detail="Service authentication is not configured"
         )
+    # Compared as UTF-8 bytes: compare_digest refuses str holding anything but
+    # ASCII with a TypeError, so a header with one such character answered 500
+    # instead of 401.
     if not x_service_token or not hmac.compare_digest(
-        x_service_token, INTERNAL_SERVICE_TOKEN
+        x_service_token.encode("utf-8", "surrogatepass"),
+        INTERNAL_SERVICE_TOKEN.encode("utf-8", "surrogatepass"),
     ):
         raise HTTPException(status_code=401, detail="Invalid service token")

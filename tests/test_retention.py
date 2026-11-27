@@ -217,6 +217,23 @@ def test_purge_needs_the_service_token(purged):
     assert purged == []
 
 
+@pytest.mark.parametrize("raw", [b"t\xf6ken", "✓".encode(), b"\xff" * 40])
+def test_a_token_that_is_not_ascii_is_refused_with_401_not_500(purged, raw):
+    # Header bytes reach the app decoded as Latin-1, so any byte over 0x7f
+    # becomes a non-ASCII str, which compare_digest refused with a TypeError.
+    res = client.delete("/internal/users/u1/data", headers={"X-Service-Token": raw})
+    assert res.status_code == 401
+    assert purged == []
+
+
+def test_the_token_check_compares_bytes(monkeypatch):
+    monkeypatch.setattr(security, "INTERNAL_SERVICE_TOKEN", "sécret-✓")
+    security.require_service_token("sécret-✓")  # equal: no error
+    with pytest.raises(security.HTTPException) as refused:
+        security.require_service_token("sécret-x")
+    assert refused.value.status_code == 401
+
+
 def test_purge_is_closed_when_no_token_is_configured(purged, monkeypatch):
     monkeypatch.setattr(security, "INTERNAL_SERVICE_TOKEN", "")
     assert client.delete("/internal/users/u1/data", headers=TOKEN).status_code == 503
