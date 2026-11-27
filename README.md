@@ -240,6 +240,22 @@ Check the status of a visualization job.
 
 ---
 
+### `DELETE /internal/users/{user_id}/data`
+Called by the backend (`X-Service-Token`) when it anonymises a deleted account, 30 days after the request. Deletes that account's chats, generations (the usage and cost ledger) and room uploads, with their stored images. Answers `204` with no body, also when there is nothing left to delete. `503` when some stored images could not be deleted: their rows are kept and the backend retries the next night. `422` for an id that is not an account id (anonymous `anon:` threads age out instead).
+
+---
+
+## Data retention
+
+A daily job (`app/services/retention.py`, started with the app, one process at a time via a Postgres advisory lock) keeps what the privacy policy promises:
+
+- AI chats are deleted 90 days after their last message (`chat_sessions.updated_at`).
+- Room photos and generated previews are deleted 30 days after they were made: the `generations` and `room_uploads` rows with their stored image (R2/S3 object and any local copy), plus stray files under `static/uploads` and `static/generations`.
+
+An image that cannot be deleted keeps its row so the next run tries again. The 90 and 30 days are constants in `app/config.py`, not env settings: change them only together with the policy text.
+
+---
+
 ## Tests
 
 ```bash
@@ -289,5 +305,6 @@ This embeds any products not yet in `artwork_embeddings`. Only embedded products
 | `ENABLE_API_DOCS` | No | `true` exposes `/docs`, `/redoc`, `/openapi.json` (local dev only; default off) |
 | `METRICS_TOKEN` | No | Enables `GET /metrics` (Prometheus), scraped with `Authorization: Bearer <token>`. Unset = the route returns 404. Keep it off public routes |
 | `LOG_HASH_SALT` | No | Optional salt for the hashed user key in the per-turn log line |
+| `RETENTION_INTERVAL_HOURS` | No | How often the retention job runs (see Data retention). Default `24`; it also runs 10 minutes after each start. `0` turns it off (local development only: the privacy policy relies on it) |
 
 Backend/deploy verified: auto-deploy pipeline live as of 2026-07-05.
