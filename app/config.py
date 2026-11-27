@@ -127,6 +127,16 @@ INDEX_FEED_STALE_DAYS:  float = float(os.getenv("INDEX_FEED_STALE_DAYS", "25"))
 # Every other removal reason drops the vector immediately.
 INDEX_SOLD_GRACE_DAYS:  float = float(os.getenv("INDEX_SOLD_GRACE_DAYS", "0"))
 
+# Retention (services/retention.py), the owner's decision and what the privacy
+# policy promises: an AI chat is deleted 90 days after its last message, room
+# photos and generated previews (rows and image files) 30 days after they were
+# made. They are not env settings on purpose: change them only together with the
+# policy text. RETENTION_INTERVAL_HOURS is how often the job runs (a run is
+# idempotent, so one at every restart does no harm); 0 turns it off.
+CHAT_RETENTION_DAYS:  int = 90
+IMAGE_RETENTION_DAYS: int = 30
+RETENTION_INTERVAL_HOURS: float = float(os.getenv("RETENTION_INTERVAL_HOURS", "24"))
+
 # Image generation / vision model names.
 IMAGE_MODEL:  str = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
 VISION_MODEL: str = os.getenv("VISION_MODEL", "gemini-2.5-flash")

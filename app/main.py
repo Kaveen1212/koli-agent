@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import CORS_ORIGINS, ENABLE_API_DOCS
 from app.routers import agent, metrics, uploads, visualize
 from app.services.indexer import start_background_indexer
+from app.services.retention import start_background_retention
 
 # uvicorn only configures its own loggers, so without a handler here the app's
 # info and warning messages (indexer runs, empty-reply recoveries) never reach
@@ -33,6 +34,7 @@ if not _turn_log.handlers:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     start_background_indexer()
+    start_background_retention()
     yield
 
 

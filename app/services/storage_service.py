@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import boto3
 from botocore.config import Config
@@ -13,6 +14,17 @@ from app.config import (
 )
 
 _client = None
+
+STATIC_DIR = "static"
+
+# The only keys save_image writes: one file name under uploads/ or generations/.
+# delete_image refuses anything else, so a bad key in a row can never reach the
+# watermark, another folder or a path outside ./static.
+_DELETABLE_KEY = re.compile(r"(uploads|generations)/[A-Za-z0-9_-][A-Za-z0-9_.-]*", re.ASCII)
+
+
+class UnsafeObjectKey(ValueError):
+    """Not a key the agent stored an image under, so it must not delete it."""
 
 
 def storage_enabled() -> bool:
@@ -82,8 +94,26 @@ def save_image(image_bytes: bytes, prefix: str = "generations",
         return object_key, get_image_url(object_key)
 
     # Local disk fallback for development
-    local_dir = os.path.join("static", prefix)
+    local_dir = os.path.join(STATIC_DIR, prefix)
     os.makedirs(local_dir, exist_ok=True)
     with open(os.path.join(local_dir, filename), "wb") as f:
         f.write(image_bytes)
     return object_key, f"{PUBLIC_BASE_URL}/static/{object_key}"
+
+
+def delete_image(object_key: str) -> None:
+    """Delete an image save_image stored: the S3/R2 object when storage is
+    configured, and the local copy under ./static either way (files saved before
+    a switch to R2 stay on disk). Already gone is not an error, so a retry is
+    harmless. A storage error propagates: the caller keeps the row and tries
+    again later, so no row is dropped while its image survives.
+    """
+    if not isinstance(object_key, str) or not _DELETABLE_KEY.fullmatch(object_key):
+        raise UnsafeObjectKey(f"not an agent image key: {object_key!r}")
+    if storage_enabled():
+        # S3 and R2 answer 204 for a key that does not exist.
+        _get_client().delete_object(Bucket=STORAGE_BUCKET, Key=object_key)
+    try:
+        os.remove(os.path.join(STATIC_DIR, object_key))
+    except FileNotFoundError:
+        pass
