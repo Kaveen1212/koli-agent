@@ -251,3 +251,60 @@ def test_tracker_works_through_a_real_langgraph_run():
     assert sorted((t["name"], t["status"]) for t in tracker.tool_calls) == [
         ("lookup", "error"), ("lookup", "ok")]
     assert (tracker.input_tokens, tracker.output_tokens) == (20, 10)
+
+
+# --- uvicorn's access log: no account id from the purge route -----------------
+
+def _access_record(path, method="DELETE", status=204):
+    # The exact call uvicorn makes (protocols/http/h11_impl.py and httptools_impl.py).
+    return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 0,
+                             '%s - "%s %s HTTP/%s" %d',
+                             ("10.0.0.5:51234", method, path, "1.1", status), None)
+
+
+def test_the_purge_call_is_logged_without_the_account_id():
+    record = _access_record(f"/internal/users/{RAW_USER}/data")
+    assert observability.InternalPathFilter().filter(record) is True  # kept, not dropped
+    line = record.getMessage()
+    assert RAW_USER not in line
+    assert line == '10.0.0.5:51234 - "DELETE /internal/users/<redacted>/data HTTP/1.1" 204'
+
+
+def test_any_internal_path_or_query_is_redacted_and_other_paths_are_left_alone():
+    for path in (f"/internal/users/{RAW_USER}/data?x=1", f"/internal/other/{RAW_USER}",
+                 f"/agent-root/internal/users/{RAW_USER}/data", "/internal"):
+        record = _access_record(path)
+        observability.InternalPathFilter().filter(record)
+        assert RAW_USER not in record.getMessage()
+        assert "/internal" in record.getMessage()
+    for path in ("/health", "/agent/message", "/static/uploads/a.png", "/internalize"):
+        record = _access_record(path, method="GET", status=200)
+        observability.InternalPathFilter().filter(record)
+        assert path in record.getMessage()
+
+
+def test_a_record_of_another_shape_passes_untouched():
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 0, "plain message", None, None)
+    assert observability.InternalPathFilter().filter(record) is True
+    assert record.getMessage() == "plain message"
+
+
+def test_the_filter_is_on_uvicorns_access_logger_once_and_survives_its_logging_setup():
+    import logging.config
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    access = logging.getLogger(observability.ACCESS_LOGGER)
+    # Importing app.main (above) installed it; installing again adds nothing.
+    observability.install_access_log_filter()
+    assert sum(isinstance(f, observability.InternalPathFilter) for f in access.filters) == 1
+    # uvicorn configures its loggers with dictConfig; that keeps the filter.
+    logging.config.dictConfig(LOGGING_CONFIG)
+    seen = _Lines()
+    access.addHandler(seen)
+    try:
+        access.info('%s - "%s %s HTTP/%s" %d', "10.0.0.5:1", "DELETE",
+                    f"/internal/users/{RAW_USER}/data", "1.1", 204)
+    finally:
+        access.removeHandler(seen)
+    assert seen.lines and RAW_USER not in seen.lines[0]

@@ -155,6 +155,51 @@ def user_key(user_id: str) -> str:
     return f"{kind}:{digest}"
 
 
+# --- uvicorn's access log ----------------------------------------------------
+
+# A path under /internal/ (after any root path), with or without a query.
+_INTERNAL_PATH = re.compile(r"(?:^|/)internal(?:/|$|\?)")
+_PURGE_PATH = re.compile(r"(?:^|/)internal/users/[^/?]+/data(?:$|\?)")
+
+
+class InternalPathFilter(logging.Filter):
+    """Redacts the path of internal calls in uvicorn's access log.
+
+    The account purge is DELETE /internal/users/<account id>/data, and uvicorn
+    writes every request line with its raw path, so the access log was the one
+    place a deleted account's id was still written down. The line is kept, with
+    the method and status (the backend's nightly retries stay visible), but the
+    path no longer names anyone. uvicorn logs it as
+    '%s - "%s %s HTTP/%s" %d' with the path third among the arguments.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = args[2]
+            if _INTERNAL_PATH.search(path):
+                redacted = ("/internal/users/<redacted>/data" if _PURGE_PATH.search(path)
+                            else "/internal/<redacted>")
+                record.args = (*args[:2], redacted, *args[3:])
+        return True
+
+
+ACCESS_LOGGER = "uvicorn.access"
+
+
+def install_access_log_filter() -> None:
+    """Puts InternalPathFilter on uvicorn's access logger, once.
+
+    Called when app.main is imported and again at startup: uvicorn sets up its
+    loggers before it imports the app, and a later logging setup keeps a
+    logger's filters, so either way the filter is there before the first
+    request is logged.
+    """
+    access = logging.getLogger(ACCESS_LOGGER)
+    if not any(isinstance(f, InternalPathFilter) for f in access.filters):
+        access.addFilter(InternalPathFilter())
+
+
 # --- one turn ----------------------------------------------------------------
 
 class TurnTracker(BaseCallbackHandler):

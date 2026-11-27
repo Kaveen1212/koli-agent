@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import CORS_ORIGINS, ENABLE_API_DOCS
+from app.observability import install_access_log_filter
 from app.routers import agent, internal, metrics, uploads, visualize
 from app.services.indexer import start_background_indexer
 from app.services.retention import start_background_retention
@@ -30,9 +31,14 @@ if not _turn_log.handlers:
     _turn_log.setLevel(logging.INFO)
     _turn_log.propagate = False
 
+# uvicorn's access log would otherwise write the account id of every purge
+# call (DELETE /internal/users/<id>/data) in clear.
+install_access_log_filter()
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    install_access_log_filter()
     start_background_indexer()
     start_background_retention()
     yield
