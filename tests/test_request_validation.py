@@ -69,16 +69,20 @@ def test_visualize_rejects_unknown_fields(monkeypatch):
     assert res.status_code == 422
 
 
-def _upload(monkeypatch, content: bytes, filename: str, content_type: str):
+def _upload(monkeypatch, content: bytes, filename: str, content_type: str, data=None):
     saved = {}
 
     def fake_save(data, prefix, filename):
         saved["filename"] = filename
         return f"{prefix}/{filename}", f"/uploads/{filename}"
 
+    def fake_record(user_id, object_key):
+        saved.setdefault("rows", []).append((user_id, object_key))
+
     monkeypatch.setattr(uploads, "save_image", fake_save)
+    monkeypatch.setattr(uploads, "_record_upload", fake_record)
     res = TestClient(app).post(
-        "/images/upload", headers=TOKEN,
+        "/images/upload", headers=TOKEN, data=data or {},
         files={"file": (filename, content, content_type)})
     return res, saved
 
@@ -98,3 +102,37 @@ def test_upload_rejects_files_over_the_size_cap(monkeypatch):
     monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", 64)
     res, saved = _upload(monkeypatch, PNG + b"\x00" * 64, "a.png", "image/png")
     assert res.status_code == 413 and saved == {}
+
+
+def test_an_upload_without_a_user_id_still_gets_a_row_for_retention(monkeypatch):
+    # Without a row the 30-day job never found the image (in R2 it was kept for ever).
+    res, saved = _upload(monkeypatch, PNG, "room.png", "image/png")
+    assert res.status_code == 200
+    assert saved["rows"] == [(uploads.ANONYMOUS_UPLOADER, res.json()["object_key"])]
+    assert uploads.ANONYMOUS_UPLOADER == "anon:none"
+
+
+def test_an_upload_with_a_user_id_is_recorded_under_it(monkeypatch):
+    res, saved = _upload(monkeypatch, PNG, "room.png", "image/png", data={"user_id": "cmuau44mz0000yxqmyjgtup90"})
+    assert res.status_code == 200
+    assert saved["rows"] == [("cmuau44mz0000yxqmyjgtup90", res.json()["object_key"])]
+
+
+def test_an_upload_that_cannot_be_recorded_is_deleted_and_answers_503(monkeypatch):
+    deleted = []
+
+    def broken_record(user_id, object_key):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(uploads, "save_image", lambda data, prefix, filename: (f"{prefix}/{filename}", "/x"))
+    monkeypatch.setattr(uploads, "_record_upload", broken_record)
+    monkeypatch.setattr(uploads, "delete_image", deleted.append)
+    res = TestClient(app).post("/images/upload", headers=TOKEN,
+                               files={"file": ("room.png", PNG, "image/png")})
+    assert res.status_code == 503
+    assert len(deleted) == 1 and deleted[0].startswith("uploads/") and deleted[0].endswith(".png")
+
+
+def test_a_rejected_upload_writes_no_row(monkeypatch):
+    res, saved = _upload(monkeypatch, b"not an image", "a.png", "image/png")
+    assert res.status_code == 400 and "rows" not in saved

@@ -148,8 +148,9 @@ def _delete_room_uploads(conn, condition) -> tuple[int, int]:
 
 def sweep_static_files(cutoff: datetime) -> int:
     """Remove image files under ./static/uploads and ./static/generations last
-    written before `cutoff`. Some have no row to find them by: an upload sent
-    without a user id, or a render whose row was never updated."""
+    written before `cutoff`. Some have no row to find them by: a render whose
+    row was never updated, or an upload from before every upload got a row
+    (routers/uploads.py records one as "anon:none" when no user id comes)."""
     limit = cutoff.timestamp()
     removed = 0
     for folder in _IMAGE_FOLDERS:

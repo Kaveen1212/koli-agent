@@ -361,6 +361,28 @@ def test_retention_deletes_only_what_is_past_its_window(db, static_dir):
     assert _ids(db, "generations") == {"rt-g-29"} and _ids(db, "chat_sessions") == {"rt-c-idle89"}
 
 
+def test_an_upload_sent_without_a_user_id_is_deleted_after_30_days(db, static_dir):
+    from app.routers import uploads
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    res = client.post("/images/upload", headers=TOKEN, files={"file": ("room.png", png, "image/png")})
+    assert res.status_code == 200
+    key = res.json()["object_key"]
+    assert (static_dir / key).exists()
+    with db.begin() as c:
+        row = c.execute(text("SELECT id, user_id FROM room_uploads WHERE image_object_key = :k"),
+                        {"k": key}).one()
+        assert row.user_id == uploads.ANONYMOUS_UPLOADER
+        # Thirty-one days on.
+        c.execute(text("UPDATE room_uploads SET created_at = now() - make_interval(days => 31) "
+                       "WHERE id = :id"), {"id": row.id})
+    with db.connect() as conn:
+        retention.apply_retention(conn)
+    with db.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM room_uploads WHERE image_object_key = :k"),
+                         {"k": key}).scalar() == 0
+    assert not (static_dir / key).exists()
+
+
 def test_a_new_message_restarts_the_chat_window(db):
     from app.agent import orchestrator
     with db.begin() as c:
