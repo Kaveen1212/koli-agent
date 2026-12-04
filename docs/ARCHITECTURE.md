@@ -1,0 +1,196 @@
+# koli-agent architecture
+
+How the Artnuss AI shopping assistant works, from the browser down to the Gemini call.
+Verified against the code on 2026-12-04. When code and this file disagree, the code wins:
+fix this file in the same change.
+
+---
+
+## 1. Where the agent sits
+
+Artnuss is four repos that ship as one product:
+
+| Repo | Stack | Job |
+|---|---|---|
+| `Artnuss-frontend` | React 19, Vite 7, Tailwind 4 | The shop. Renders the chat widget. |
+| `koli-art-backend` | NestJS 11, Prisma 5, Postgres 16, Redis 7 | The gatekeeper: auth, quotas, products, orders, media. |
+| `koli-agent` (this repo) | FastAPI, LangGraph, Gemini | The AI assistant: search, room analysis, wall previews. |
+| `koli-admin` | Next.js 16 | Staff dashboard. Talks only to the backend. Never calls the agent. |
+
+```
+Browser (ChatWidget / BotTab)
+   │ POST /v1/chat {message, sessionId, imageUrl}        ← JWT or signed anon session
+   ▼
+koli-art-backend  (chat.controller.ts / chat.service.ts)
+   │ throttle 15/min · daily quota in Redis · CHAT_ENABLED kill switch
+   │ POST http://agent:8000/agent/message {user_id, message, image_url}
+   │ headers: X-Service-Token, X-Request-ID · timeout 45 s
+   ▼
+koli-agent  (app/routers/agent.py → app/agent/orchestrator.py)
+   │ LangGraph loop ⇄ Gemini · tools call services
+   ├─► Gemini API (chat, vision, image editing, embeddings)
+   ├─► backend /v1/internal/products/* (product facts, change feed)
+   └─► Postgres schema `agent` (vectors, chat history, generations)
+   ▼
+{"response": "<one string>"}  →  backend {reply, sessionId}  →  plain-text chat bubble
+```
+
+**Golden rule: the browser never talks to the agent.** `/agent/*`, `/images/*` and
+`/visualize/*` need `X-Service-Token` (`app/security.py`, `app/routers/agent.py`); `/metrics`
+needs its own Bearer token; only `/health` and `/static` are open. An unset token means
+closed (503), never open. Each turn spends Gemini money; the backend is where
+login, rate limits and quotas live.
+
+## 2. Deployment (koli-art-backend/deploy/docker-compose.yml)
+
+- One host, one compose project. Services: `postgres`, `redis`, `backend` (:3000), `agent`
+  (uvicorn :8000), `admin` (:5000), `cloudflared`, one-shot `migrate` and `agent-migrate`.
+- Cloudflare tunnel: `api.artnuss.com` → backend; `agent.artnuss.com` → only `/static/` on
+  the agent (generated previews); `/v1/internal*` returns 404 at the edge.
+- One database `koli_art`, two owners. Prisma owns schema `public`. The `koli_agent` role
+  owns schema `agent` and has only USAGE on `public` (for the `vector` type). **The agent
+  cannot read Prisma tables**; product facts come from the backend API (`backend_client.py`).
+- Connections use `search_path=agent,public` (`app/database.py`).
+- No RQ worker runs in production. The async `/visualize/wall` path is not used by anyone.
+
+## 3. One chat turn, step by step
+
+1. `ChatPanel.tsx` (BotTab) uploads a photo first if there is one (`POST /v1/media/upload`),
+   then sends `POST /v1/chat`. The UI shows "Thinking…", then "Still thinking…" after 12 s.
+2. Backend picks the conversation key: the user id, or `anon:<id>` from a session token it
+   signed. Consumes quota (60/day signed-in, 15/day anon, 45/day per IP, 1500/day global).
+3. Backend posts `{user_id, message, image_url}` to `/agent/message`.
+4. `send_message` checks the token, validates the body (`extra="forbid"`, message ≤ 4000
+   chars), and runs `process_message` in a thread pool (it blocks on DB and Gemini).
+5. `_run_turn` loads history, appends the new `HumanMessage` (text + image part when a
+   photo is attached), and calls `graph.invoke(...)` with `user_id` in the run config.
+6. The graph loops agent ⇄ tools until Gemini answers without tool calls.
+7. If the final text is empty, `_recover_reply` asks once more with tools disabled, then
+   falls back to a fixed sentence.
+8. History is trimmed and upserted. The agent returns `{"response": reply}`.
+9. The frontend renders the reply as a plain text node: no markdown, links, images or cards.
+
+## 4. Inside the agent
+
+### File map
+
+| Path | Role |
+|---|---|
+| `app/main.py` | FastAPI app, logging, CORS, `/static` mount, starts the indexer thread |
+| `app/routers/` | HTTP doors: `agent.py`, `uploads.py`, `visualize.py`, `metrics.py` |
+| `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
+| `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook |
+| `app/agent/tools/` | The 7 tools the model can call; `_identity.py` reads who is asking |
+| `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
+| `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
+| `app/worker/` | RQ job for async visualizations (not deployed) |
+
+### The LangGraph loop (`orchestrator.py`)
+
+`StateGraph(MessagesState)` with two nodes:
+
+- `agent` → prepends `SYSTEM_PROMPT`, runs `_prepare_for_gemini`, calls
+  `model_with_tools.invoke` (`gemini-2.5-flash`, temperature 0.7, `max_retries=3`).
+- `tools` → `ToolNode(TOOLS)`: runs each requested function, returns `ToolMessage`s.
+- Edges: entry `agent`; `tools_condition` sends to `tools` when the last `AIMessage` has
+  `tool_calls`, else ends; `tools` always returns to `agent`.
+
+`_prepare_for_gemini` sends image bytes only for the newest human message (downloaded via
+`net.fetch_image`, base64 data URL). Older images become the text `[earlier uploaded image]`.
+
+### Tools (`app/agent/tools/`)
+
+| Tool | Does | Backed by |
+|---|---|---|
+| `search_art(query, category, price_max)` | Semantic search, up to 5 cards | `search_service.search_artworks` |
+| `filter_by_category(category, limit)` | Category list, no vectors | backend `/internal/products/lookup` |
+| `find_artwork_by_title(title)` | Title → card with id | backend `/internal/products/lookup` |
+| `get_item_details(artwork_id)` | Full facts for one product | backend `/internal/products/by-ids` |
+| `analyze_room(room_image_url)` | Wall colour, light, style | Gemini vision (`image_service`) |
+| `visualize_on_wall(room_image_url, artwork_id, placement)` | Artwork composited onto wall photo | `visualization_service.visualize_now` |
+| `stage_decor(surface_image_url, decor_item_id, placement)` | Décor item onto a table/shelf photo | same, `gen_type="decor"` |
+
+Tools return dicts. Failures are returned as `{"error": ...}` (not raised) so the model can
+explain them. Empty results return a `note` telling the model what to say.
+
+### Memory
+
+- Table `agent.chat_sessions`, one row per user, id `session-{user_id}`.
+- `messages_json` holds LangChain message dicts (`messages_to_dict`).
+- Trimmed to the last `MAX_HISTORY_TURNS * 4` = 80 messages, cut at a `HumanMessage` so no
+  orphan tool message is sent. Saved with `INSERT … ON CONFLICT DO UPDATE`.
+- The backend's `history` field from the browser is ignored; the agent's table is the truth.
+
+### Identity and cost guards
+
+- `user_id` travels in `config["configurable"]`, never in tool arguments: tool arguments are
+  chosen by the model, so by the visitor. Read it with `signed_in_user_id(config)`.
+- `anon:` ids get `SIGN_IN_REQUIRED` for visualizations.
+- Daily caps in `visualization_service.check_daily_limits`: 20 per user, 200 site-wide.
+
+## 5. Services
+
+- **Search** (`search_service.py`): `embed_query` adds the prefix `task: search result | query:`
+  → `gemini-embedding-2`, 3072 dims → `ORDER BY text_vector <=> :vec` (cosine distance)
+  `WHERE sold_at IS NULL`, over-fetching 4× → `products_by_ids` hydrates in rank order and
+  drops unsellable items → category/price filtered in Python → top 5. Embedding failure falls
+  back to a category lookup.
+- **Indexer** (`indexer.py`): background thread, every 60 s. Reads the backend change feed
+  `GET /v1/internal/products/changes?since=<cursor>`. UPSERT re-embeds only when the
+  `content_hash` (title, description, category, medium, first image, model) changes. DELETE
+  drops the vector (SOLD can be kept for a grace period). Cursor saved after each page.
+  Full resync on first start and every 24 h. Max 100 embeddings per pass. Postgres advisory
+  lock so two processes never index at once. Stores `text_vector` and `image_vector`.
+- **Room analysis** (`image_service.analyze_room_image`): fetch, shrink to 1024 px JPEG q75,
+  `gemini-2.5-flash` with a 4-point prompt, returns `{"room_analysis": text}`.
+- **Visualization** (`visualization_service.visualize_now`): check caps → insert
+  `generations` row `processing` → `gemini-3.1-flash-image` with room + artwork images →
+  `apply_watermark` (Artnuss logo, bottom right, 45 % opacity) → `save_image` (S3/R2 if
+  configured, else `./static`) → row `done`, cost 0.039 → `{generation_id, preview_url, label}`.
+  Runs synchronously inside the chat turn.
+- **Safe fetch** (`net.py`): every image URL goes through `fetch_image`. `/uploads/...` maps
+  to the backend or `MEDIA_PUBLIC_BASE_URL`; own `/static` files read from disk; anything else
+  must resolve to public IPs only, connection pinned to the checked IP, no redirects, size
+  and time capped. This blocks SSRF from visitor-supplied URLs.
+- **Backend client** (`backend_client.py`): `httpx` with `X-Service-Token`; unwraps
+  `{success, data}`; raises `BackendUnavailable`; validates change-feed pages with Pydantic.
+- **Retries** (`gemini_retry.with_retry`): 429/503 retried with 2 s, 4 s, 8 s backoff.
+
+## 6. Tables in schema `agent`
+
+| Table | Holds |
+|---|---|
+| `artwork_embeddings` | `artwork_id`, `text_vector`, `image_vector` (3072), `content_hash`, `sold_at` |
+| `chat_sessions` | One conversation per user (`messages_json`) |
+| `generations` | Every preview: type, inputs, status, `preview_url`, cost |
+| `room_uploads` | Uploads via `/images/upload`; `analysis_json` is never written |
+| `index_state` | Single row: change-feed cursor and resync times |
+
+## 7. Observability
+
+- One JSON line per turn on logger `koli.turn`: `requestId`, hashed user, `latencyMs`,
+  `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`. Never message text.
+- `GET /metrics` (Prometheus) only when `METRICS_TOKEN` is set, with a Bearer token.
+- `X-Request-ID` from the backend is reused, so one id follows a turn across both services.
+- LangSmith tracing when `LANGCHAIN_TRACING_V2=true`.
+
+## 8. Known gaps (2026-12-04)
+
+- **Text-only UI.** The prompt asks for images and a `PREVIEW: <url>` line, but the reply is
+  one string and the frontend shows plain text, so URLs appear raw.
+- **No streaming.** The user waits up to 45 s with a spinner; visualizations run inside the turn.
+- `image_vector` is indexed but never searched (no search-by-photo yet).
+- Room analysis is not cached (`room_uploads.analysis_json` unused).
+- `SYSTEM_PROMPT` says "five tools" (there are seven) and promises editing an existing
+  visualization, which no tool supports.
+- The async `/visualize/*` routes and the RQ worker are unused in production.
+- The product page's "See it on your wall" (`WallPreview.tsx`) is a separate client-side
+  preview that does not use the agent.
+
+## 9. Where to change what
+
+| Goal | Agent | Backend | Frontend |
+|---|---|---|---|
+| Structured replies (cards, previews, chips) | Collect `ToolMessage` results in `_run_turn`, return `blocks` next to `response` | Pass `blocks` through in `chat.service.ts` | Render blocks in `ChatPanel.tsx` `Bubble` |
+| Streaming progress | `graph.stream(...)` + an SSE route | Proxy SSE from `/v1/chat` | Read the stream in `chatApi` |
+| New tool | New file in `app/agent/tools/`, add to `TOOLS`, document in `prompts.py`, test in `tests/test_tools.py` | Only if it needs new product data (`/internal/*`) | Only if it returns a new block type |
