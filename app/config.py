@@ -96,6 +96,11 @@ MAX_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GENERATIONS_PER_DAY", "20"))
 # more accounts; this one bounds the total spend.
 MAX_GLOBAL_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GLOBAL_GENERATIONS_PER_DAY", "200"))
 
+# Reply blocks (app/agent/blocks.py): product cards and suggestion chips sent
+# next to the text reply, with a prompt that leaves the showing to the cards.
+# Off = today's prompt and `blocks: []`. Kill switch for the feature.
+CHAT_BLOCKS_ENABLED: bool = os.getenv("CHAT_BLOCKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
 # How many past conversation turns to keep in history sent to the model.
 MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "20"))
 

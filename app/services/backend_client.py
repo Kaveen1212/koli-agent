@@ -251,10 +251,13 @@ def absolute_media_url(path: str) -> str:
 def to_card(row: dict) -> dict:
     """Shape a backend product into the compact form the LLM tools return."""
     images = row.get("images") or []
+    seller = row.get("seller") if isinstance(row.get("seller"), dict) else {}
     return {
         "id": row.get("id", ""),
         "title": row.get("title", ""),
+        "artist": seller.get("username") or "",
         "price": str(row.get("price", "")),
+        "currency": row.get("currency") or "USD",
         "medium": row.get("medium") or "",
         "size": row.get("size") or "",
         "category": row.get("category") or "",

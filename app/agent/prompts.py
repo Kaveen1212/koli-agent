@@ -135,3 +135,39 @@ Helpful, specific, visually focused. Like a gallery assistant who knows the coll
 well and genuinely wants you to find something you love — not a salesperson pushing
 the most expensive piece.
 """
+
+
+# CHAT_BLOCKS_ENABLED: the reply also carries product cards and chips, built in
+# code from the tool results (app/agent/blocks.py), so the text stops repeating
+# what the cards show. Derived from SYSTEM_PROMPT so the two cannot drift apart;
+# the "only real products" and "label previews" rules carry over unchanged.
+def _swap(prompt: str, old: str, new: str) -> str:
+    if old not in prompt:
+        raise ValueError(f"SYSTEM_PROMPT no longer contains: {old!r}")
+    return prompt.replace(old, new, 1)
+
+
+_CHIPS_SECTION = """## SUGGESTION CHIPS
+
+You may end a reply with one line of up to three next steps the customer can tap:
+CHIPS: Show me smaller pieces | Something in warmer tones | More like the first one
+- Write each one in the customer's voice, as they would say it, under 40 characters.
+- Never put a fact in a chip that did not come from a tool result: no invented titles,
+  prices or artists. No URLs.
+- The CHIPS line is always the last line. Leave it out when there is no useful next step.
+
+---
+
+## RULES YOU MUST NEVER BREAK"""
+
+SYSTEM_PROMPT_BLOCKS = _swap(_swap(_swap(
+    SYSTEM_PROMPT,
+    "- Always show the returned images in your reply — never just list titles.",
+    "- The customer sees each result as a card that already shows its image, title, artist,\n"
+    "  size and price. Do not repeat those in your text: no artwork image URLs, links or\n"
+    "  markdown. Write one or two sentences on why the pieces fit what they asked for.\n"
+    "  This does not change wall previews: after visualize_on_wall or stage_decor, still\n"
+    "  put the PREVIEW: {preview_url} line in your reply exactly as described below."),
+    "- Keep messages short. Show images. Let the visuals do most of the work.",
+    "- Keep messages short. The cards do the showing."),
+    "## RULES YOU MUST NEVER BREAK", _CHIPS_SECTION)

@@ -53,11 +53,11 @@ async def send_message(
 
     # process_message does blocking DB + Gemini I/O; run it off the event loop
     # so one slow request doesn't stall all other users.
-    reply = await run_in_threadpool(
+    # {"response": text, "blocks": [...]}: see app/agent/blocks.py.
+    return await run_in_threadpool(
         process_message,
         request.user_id,
         request.message,
         request.image_url,
         request_id,
     )
-    return {"response": reply}

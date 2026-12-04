@@ -1,6 +1,7 @@
 # Interactive chat UI: proposal
 
-Status: proposal, December 2026. Nothing here is built yet.
+Status: proposal, December 2026. Slice 1 (`products` and `chips` blocks, behind the agent's
+`CHAT_BLOCKS_ENABLED`) built on branch `feat/chat-reply-blocks`; the rest is not built yet.
 Mockups: "Interactive art assistant: UI mockups" canvas, https://claude.ai/artifact/4iQ8AV4ZdkYHdf2ivhbpPf
 (private until its owner shares it). All artworks, artists and prices in the mockups are invented.
 

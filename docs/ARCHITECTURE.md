@@ -32,8 +32,12 @@ koli-agent  (app/routers/agent.py → app/agent/orchestrator.py)
    ├─► backend /v1/internal/products/* (product facts, change feed)
    └─► Postgres schema `agent` (vectors, chat history, generations)
    ▼
-{"response": "<one string>"}  →  backend {reply, sessionId}  →  plain-text chat bubble
+{"response": "<text>", "blocks": [...]}  →  backend {reply, blocks, sessionId}  →  bubble + cards/chips
 ```
+
+`blocks` holds `products` cards and `chips`, built in code from this turn's tool results
+(`app/agent/blocks.py`). It is `[]` unless `CHAT_BLOCKS_ENABLED=true`; `response` is the
+same text reply either way, so a client that ignores `blocks` keeps working.
 
 **Golden rule: the browser never talks to the agent.** `/agent/*`, `/images/*` and
 `/visualize/*` need `X-Service-Token` (`app/security.py`, `app/routers/agent.py`); `/metrics`
@@ -67,8 +71,15 @@ login, rate limits and quotas live.
 6. The graph loops agent ⇄ tools until Gemini answers without tool calls.
 7. If the final text is empty, `_recover_reply` asks once more with tools disabled, then
    falls back to a fixed sentence.
-8. History is trimmed and upserted. The agent returns `{"response": reply}`.
-9. The frontend renders the reply as a plain text node: no markdown, links, images or cards.
+8. With `CHAT_BLOCKS_ENABLED`: the model's last-line `CHIPS: a | b | c` is stripped from the
+   text (a reply that is only chips counts as empty, step 7), and `blocks` is built from this
+   turn's `ToolMessage`s: product cards from `search_art`, `filter_by_category` and
+   `find_artwork_by_title` (dedupe by id, at most 6), then chips (at most 3). The saved
+   assistant message gets `[Shown as cards: id "title"; ...]` so the next turn can refer
+   to them; blocks themselves are not stored.
+9. History is trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
+   The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
+   cards and chips under it.
 
 ## 4. Inside the agent
 
@@ -79,7 +90,8 @@ login, rate limits and quotas live.
 | `app/main.py` | FastAPI app, logging, CORS, `/static` mount, starts the indexer thread |
 | `app/routers/` | HTTP doors: `agent.py`, `uploads.py`, `visualize.py`, `metrics.py` |
 | `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
-| `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook |
+| `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
+| `app/agent/blocks.py` | Reply blocks (cards, chips) built from this turn's tool results |
 | `app/agent/tools/` | The 7 tools the model can call; `_identity.py` reads who is asking |
 | `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
 | `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
@@ -169,15 +181,17 @@ explain them. Empty results return a `note` telling the model what to say.
 ## 7. Observability
 
 - One JSON line per turn on logger `koli.turn`: `requestId`, hashed user, `latencyMs`,
-  `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`. Never message text.
+  `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`, `blocks`
+  (`{"products": n, "chips": n}`, counts only). Never message text or card titles.
 - `GET /metrics` (Prometheus) only when `METRICS_TOKEN` is set, with a Bearer token.
 - `X-Request-ID` from the backend is reused, so one id follows a turn across both services.
 - LangSmith tracing when `LANGCHAIN_TRACING_V2=true`.
 
 ## 8. Known gaps (2026-12-04)
 
-- **Text-only UI.** The prompt asks for images and a `PREVIEW: <url>` line, but the reply is
-  one string and the frontend shows plain text, so URLs appear raw.
+- **Mostly text UI.** Product cards and chips exist behind `CHAT_BLOCKS_ENABLED` (slice 1,
+  branch `feat/chat-reply-blocks`). Previews are still a `PREVIEW: <url>` line in the text,
+  shown raw.
 - **No streaming.** The user waits up to 45 s with a spinner; visualizations run inside the turn.
 - `image_vector` is indexed but never searched (no search-by-photo yet).
 - Room analysis is not cached (`room_uploads.analysis_json` unused).
