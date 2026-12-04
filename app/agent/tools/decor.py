@@ -1,6 +1,7 @@
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from app.agent.tools._identity import SIGN_IN_REQUIRED, signed_in_user_id
+from app.config import CHAT_BLOCKS_ENABLED
 from app.services.backend_client import absolute_media_url
 from app.services.search_service import get_product_by_id
 from app.services.visualization_service import visualize_now, RateLimitExceeded
@@ -42,4 +43,9 @@ def stage_decor(surface_image_url: str, decor_item_id: str, config: RunnableConf
         return {"error": f"Staging failed: {e}"}
 
     result["original_image"] = item_url
+    if CHAT_BLOCKS_ENABLED:  # for the preview block (app/agent/blocks.py)
+        result.update(artwork_id=decor_item_id, room_image_url=surface_image_url)
+    else:  # today's output, field for field
+        result.pop("remaining_today", None)
+        result.pop("source", None)
     return result

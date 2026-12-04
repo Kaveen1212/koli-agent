@@ -101,6 +101,11 @@ MAX_GLOBAL_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GLOBAL_GENERATIONS_PER_
 # Off = today's prompt and `blocks: []`. Kill switch for the feature.
 CHAT_BLOCKS_ENABLED: bool = os.getenv("CHAT_BLOCKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 
+# Where wall previews are rendered (visualization_service.preview_source).
+# "gemini" is the only source today; a real-time AR source plugs in later.
+# An unknown value logs a warning and uses gemini.
+PREVIEW_SOURCE: str = os.getenv("PREVIEW_SOURCE", "gemini").strip().lower()
+
 # How many past conversation turns to keep in history sent to the model.
 MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "20"))
 

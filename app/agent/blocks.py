@@ -1,4 +1,5 @@
-"""Reply blocks: product cards and suggestion chips sent next to the text reply.
+"""Reply blocks sent next to the text reply: room card, wall preview, product
+cards and suggestion chips.
 
 Built in code from this turn's tool results, never from the model's text, so a
 card can only show a product the backend returned. The backend sanitises the
@@ -38,9 +39,32 @@ class ChipsBlock(TypedDict):
     items: list[Chip]
 
 
+class Swatch(TypedDict):
+    name: str  # <= 24 chars
+    hex: str   # "#rrggbb", lowercase
+
+
+class RoomBlock(TypedDict):
+    type: Literal["room"]
+    palette: list[Swatch]  # 1-5 (Gemini is asked for 3-5), main wall colour first
+    light: str             # <= 40 chars
+    style: str             # <= 40 chars
+    advice: str            # <= 200 chars
+
+
+class PreviewBlock(TypedDict):
+    type: Literal["preview"]
+    generation_id: str
+    preview_url: str
+    before_url: str  # the room photo, only if it is this chat's own upload; else ""
+    artwork_id: str
+    remaining_today: int | None  # None when the per-user cap is off
+    source: str                  # visualization_service.PreviewSource.name
+
+
 class AgentResponse(TypedDict):
     response: str
-    blocks: list[ProductsBlock | ChipsBlock]
+    blocks: list[RoomBlock | PreviewBlock | ProductsBlock | ChipsBlock]
 
 
 # Tools whose results are product cards (backend_client.to_card).
@@ -48,13 +72,21 @@ PRODUCT_TOOLS = frozenset({"search_art", "filter_by_category", "find_artwork_by_
 MAX_PRODUCTS = 5  # the prompt presents 3 to 5 options
 MAX_CHIPS = 3
 MAX_CHIP_CHARS = 40
+PREVIEW_TOOLS = frozenset({"visualize_on_wall", "stage_decor"})
+_HEX = re.compile(r"#[0-9a-f]{6}")
 
 # A line of its own, after any markdown or bullet symbols on that same line.
 _CHIPS_LINE = re.compile(r"^(?:[^\w\n]|_)*chips\s*:(.*)$", re.IGNORECASE | re.MULTILINE)
 # Or tacked onto the end of the last sentence ("... want more? CHIPS: a | b"):
 # _text_of joins content parts with spaces, so the line break can be lost.
 _CHIPS_TAIL = re.compile(r"[ \t*_]*\bCHIPS\s*:([^\n]*)\Z")
-_CARDS_NOTE = re.compile(r"\[Shown as cards:[^\]]*\]")
+# Any history note this module writes: "[Shown as cards: ...]", "[Shown as wall
+# preview: ...]" or "[Shown room: ...]".
+_CARDS_NOTE = re.compile(r"\[Shown (?:as |room:)[^\]]*\]")
+# Slice-1 prompts asked for "PREVIEW: <url>"; with the preview block the URL must
+# not reach the text. On a line of its own, or joined onto a sentence.
+_PREVIEW_LINE = re.compile(r"^(?:[^\w\n]|_)*PREVIEW\s*:.*$\n?", re.MULTILINE)
+_PREVIEW_INLINE = re.compile(r"[ \t*_]*\bPREVIEW\s*:\s*\S*")
 _URLISH = re.compile(r"https?:|www\.|://|/uploads/", re.IGNORECASE)
 
 
@@ -157,3 +189,91 @@ def cards_note(block: ProductsBlock) -> str:
         return title.replace('"', "'").replace("[", "(").replace("]", ")")
     shown = "; ".join(f'{i["id"]} "{clean(i["title"])}"' for i in block["items"])
     return f"[Shown as cards: {shown}]"
+
+
+def _latest(tool_results, names):
+    """The latest successful result of one of `names`, as a dict, or None."""
+    for name, output in reversed(tool_results):
+        if name in names and isinstance(output, dict) and "error" not in output:
+            return output
+    return None
+
+
+def _clip(text: str, limit: int) -> str:
+    return " ".join(_s(text).split())[:limit]
+
+
+def room_block(tool_results: list[tuple[str, object]]) -> RoomBlock | None:
+    """The room card from this turn's latest analyze_room, or None when it has no
+    usable palette and advice (Gemini's JSON did not parse, or the flag was off).
+    """
+    out = _latest(tool_results, {"analyze_room"})
+    if not out or not isinstance(out.get("palette"), list):
+        return None
+    palette: list[Swatch] = []
+    for sw in out["palette"]:
+        if isinstance(sw, dict) and isinstance(sw.get("hex"), str) and _HEX.fullmatch(sw["hex"]):
+            name = _clip(sw.get("name"), 24)
+            if name:
+                palette.append({"name": name, "hex": sw["hex"]})
+    advice = _clip(out.get("advice"), 200)
+    if not palette or not advice:
+        return None
+    return {"type": "room", "palette": palette[:5], "light": _clip(out.get("light"), 40),
+            "style": _clip(out.get("style"), 40), "advice": advice}
+
+
+def own_image_urls(messages: list) -> set[str]:
+    """URLs of the image parts of the user's messages in this conversation. The
+    backend puts them there (its own uploads), never the model.
+    """
+    urls = set()
+    for m in messages:
+        if isinstance(m, HumanMessage) and isinstance(m.content, list):
+            for part in m.content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    url = (part.get("image_url") or {}).get("url")
+                    if isinstance(url, str) and url and not url.startswith("data:"):
+                        urls.add(url)
+    return urls
+
+
+def preview_block(tool_results: list[tuple[str, object]],
+                  own_images: set[str]) -> PreviewBlock | None:
+    """The wall preview from this turn's latest successful visualize_on_wall or
+    stage_decor. `before_url` is the room photo only when it is one of the user's
+    own uploads in this chat (`own_image_urls`): the model chose the tool argument.
+    """
+    out = _latest(tool_results, PREVIEW_TOOLS)
+    if not out:
+        return None
+    gen_id, url, art = out.get("generation_id"), out.get("preview_url"), out.get("artwork_id")
+    if not all(isinstance(v, str) and v for v in (gen_id, url, art)):
+        return None
+    room = out.get("room_image_url")
+    left = out.get("remaining_today")
+    return {"type": "preview", "generation_id": gen_id, "preview_url": url,
+            "before_url": room if isinstance(room, str) and room in own_images else "",
+            "artwork_id": art,
+            "remaining_today": left if isinstance(left, int) and not isinstance(left, bool)
+            else None,
+            "source": _s(out.get("source")) or "gemini"}
+
+
+def strip_preview_lines(text: str) -> str:
+    """Remove `PREVIEW: <url>` from the reply: the preview block shows the image."""
+    text = _PREVIEW_INLINE.sub("", _PREVIEW_LINE.sub("", text or ""))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def room_note(block: RoomBlock) -> str:
+    """`[Shown room: <palette names>; <light>; <style>]`, saved in history."""
+    def clean(text: str) -> str:
+        return text.replace("[", "(").replace("]", ")").replace(";", ",")
+    names = ", ".join(clean(s["name"]) for s in block["palette"])
+    return f"[Shown room: {names}; {clean(block['light'])}; {clean(block['style'])}]"
+
+
+def preview_note(block: PreviewBlock) -> str:
+    """`[Shown as wall preview: <generation_id>]`, saved in history."""
+    return f"[Shown as wall preview: {block['generation_id']}]"

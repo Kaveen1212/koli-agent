@@ -213,9 +213,12 @@ def test_flag_off_still_strips_an_echoed_cards_note(turn, monkeypatch):
     assert turn["history"][-1].content == "The first one is lovely."
 
 
-def test_blocks_prompt_keeps_the_preview_line():
-    assert "PREVIEW: {preview_url" in SYSTEM_PROMPT_BLOCKS
-    assert "still\n  put the PREVIEW: {preview_url} line" in SYSTEM_PROMPT_BLOCKS
+def test_blocks_prompt_has_no_preview_line():
+    # The preview block shows the image: the text must not carry its URL.
+    assert "PREVIEW: {preview_url" not in SYSTEM_PROMPT_BLOCKS
+    assert "PREVIEW: {preview_url" in SYSTEM_PROMPT  # flag off: unchanged
+    assert "Never write a PREVIEW line" in SYSTEM_PROMPT_BLOCKS
+    assert "AI preview" in SYSTEM_PROMPT_BLOCKS
     assert "no artwork image URLs" in SYSTEM_PROMPT_BLOCKS
 
 
@@ -259,8 +262,8 @@ def test_turn_log_counts_blocks_and_never_names_a_card(turn, monkeypatch):
         log.removeHandler(handler)
         log.setLevel(old)
     on, off = (json.loads(line) for line in lines)
-    assert on["blocks"] == {"products": 2, "chips": 2}
-    assert off["blocks"] == {"products": 0, "chips": 0}
+    assert on["blocks"] == {"products": 2, "chips": 2, "room": 0, "preview": 0}
+    assert off["blocks"] == {"products": 0, "chips": 0, "room": 0, "preview": 0}
     assert "Title 1" not in lines[0] and "Smaller ones" not in lines[0]
 
 

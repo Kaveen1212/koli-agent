@@ -80,7 +80,7 @@ def test_one_json_line_per_turn_with_the_expected_shape(turn_lines, fake_turn):
         ("search_artworks", "ok"), ("visualize_on_wall", "error")]
     assert all(isinstance(t["ms"], int) for t in entry["toolCalls"])
     assert entry["recoveredEmptyReply"] is False
-    assert entry["blocks"] == {"products": 0, "chips": 0}
+    assert entry["blocks"] == {"products": 0, "chips": 0, "room": 0, "preview": 0}
     assert "ts" in entry
 
 
@@ -109,7 +109,7 @@ def test_log_line_counts_blocks_but_never_names_a_card(turn_lines, monkeypatch):
     out = orchestrator.process_message(RAW_USER, SECRET_TEXT)
     assert [b["type"] for b in out["blocks"]] == ["products", "chips"]
     entry = json.loads(turn_lines[0])
-    assert entry["blocks"] == {"products": 1, "chips": 1}
+    assert entry["blocks"] == {"products": 1, "chips": 1, "room": 0, "preview": 0}
     assert "Secret Card Title" not in turn_lines[0] and "Secret chip" not in turn_lines[0]
 
 

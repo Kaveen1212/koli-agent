@@ -4,17 +4,22 @@ Both the synchronous agent tool and the asynchronous RQ worker call into here so
 behavior (Gemini render → watermark → storage → generations record → cost) is
 identical regardless of entry point.
 """
+import logging
 import uuid
 from datetime import datetime, timezone
+from typing import Protocol
 from sqlalchemy import text
 from app.database import SessionLocal
 from app.observability import record_quota_rejection
 from app.config import (
     MAX_GENERATIONS_PER_DAY, MAX_GLOBAL_GENERATIONS_PER_DAY, COST_PER_GENERATION,
+    PREVIEW_SOURCE,
 )
 from app.services.image_service import generate_wall_visualization
 from app.services.watermark import apply_watermark
 from app.services.storage_service import save_image
+
+logger = logging.getLogger(__name__)
 
 
 class RateLimitExceeded(Exception):
@@ -37,9 +42,12 @@ def count_today(user_id: str | None = None) -> int:
         db.close()
 
 
-def check_daily_limits(user_id: str) -> None:
-    """Raise RateLimitExceeded if this user, or the whole site, is at today's cap."""
-    if MAX_GENERATIONS_PER_DAY and count_today(user_id) >= MAX_GENERATIONS_PER_DAY:
+def check_daily_limits(user_id: str) -> int:
+    """Raise RateLimitExceeded if this user, or the whole site, is at today's cap.
+    Returns the user's generations today (0 when the per-user cap is off).
+    """
+    used = count_today(user_id) if MAX_GENERATIONS_PER_DAY else 0
+    if MAX_GENERATIONS_PER_DAY and used >= MAX_GENERATIONS_PER_DAY:
         record_quota_rejection("user")
         raise RateLimitExceeded(
             f"Daily visualization limit of {MAX_GENERATIONS_PER_DAY} reached.")
@@ -47,18 +55,51 @@ def check_daily_limits(user_id: str) -> None:
         record_quota_rejection("global")
         raise RateLimitExceeded(
             "Visualizations are unavailable for the rest of today. Please try again tomorrow.")
+    return used
 
 
-def _render(room_url: str, artwork_url: str, placement: str) -> bytes:
-    """Generate the composite via Gemini and apply the Artnuss watermark."""
-    result = generate_wall_visualization(
-        room_image_url=room_url,
-        artwork_image_url=artwork_url,
-        placement_hint=placement,
-    )
-    if "error" in result:
-        raise RuntimeError(result["error"])
-    return apply_watermark(result["image_bytes"])
+class PreviewSource(Protocol):
+    """Where a preview image comes from. A real-time AR source plugs in here later.
+    _render watermarks whatever a source returns, and visualize_now caps it.
+    """
+    name: str
+
+    def render(self, room_url: str, artwork_url: str, placement: str) -> bytes: ...
+
+
+class GeminiPreview:
+    name = "gemini"
+
+    def render(self, room_url: str, artwork_url: str, placement: str) -> bytes:
+        result = generate_wall_visualization(
+            room_image_url=room_url,
+            artwork_image_url=artwork_url,
+            placement_hint=placement,
+        )
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        return result["image_bytes"]
+
+
+_SOURCES: dict[str, PreviewSource] = {"gemini": GeminiPreview()}
+
+
+def preview_source() -> PreviewSource:
+    """The source PREVIEW_SOURCE names; gemini when it names none."""
+    source = _SOURCES.get(PREVIEW_SOURCE)
+    if source is None:
+        logger.warning("PREVIEW_SOURCE names no known source; using gemini")
+        source = _SOURCES["gemini"]
+    return source
+
+
+def _render(room_url: str, artwork_url: str, placement: str,
+            source: PreviewSource | None = None) -> bytes:
+    """Render the composite with `source` (default: the configured one) and apply
+    the Artnuss watermark.
+    """
+    source = source or preview_source()
+    return apply_watermark(source.render(room_url, artwork_url, placement))
 
 
 def visualize_now(user_id: str, room_url: str, artwork_url: str,
@@ -66,7 +107,7 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
     """Synchronous path (used by the agent tool). Enforces the daily limits,
     renders, stores, records the generation, and returns the preview URL.
     """
-    check_daily_limits(user_id)
+    used = check_daily_limits(user_id)
 
     generation_id = str(uuid.uuid4())
     db = SessionLocal()
@@ -83,7 +124,8 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
         })
         db.commit()
 
-        watermarked = _render(room_url, artwork_url, placement)
+        source = preview_source()
+        watermarked = _render(room_url, artwork_url, placement, source)
         _, preview_url = save_image(watermarked, prefix="generations",
                                     filename=f"{generation_id}.jpg")
 
@@ -97,7 +139,11 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
         db.commit()
 
         return {"generation_id": generation_id, "preview_url": preview_url,
-                "label": "AI visualization preview — actual artwork may vary slightly."}
+                "label": "AI visualization preview — actual artwork may vary slightly.",
+                # This one is already counted: the row above was inserted first.
+                "remaining_today": (max(0, MAX_GENERATIONS_PER_DAY - used - 1)
+                                    if MAX_GENERATIONS_PER_DAY else None),
+                "source": source.name}
 
     except Exception:
         db.execute(text("UPDATE generations SET status = 'failed' WHERE id = :id"),

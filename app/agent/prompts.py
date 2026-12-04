@@ -137,10 +137,11 @@ the most expensive piece.
 """
 
 
-# CHAT_BLOCKS_ENABLED: the reply also carries product cards and chips, built in
-# code from the tool results (app/agent/blocks.py), so the text stops repeating
-# what the cards show. Derived from SYSTEM_PROMPT so the two cannot drift apart;
-# the "only real products" and "label previews" rules carry over unchanged.
+# CHAT_BLOCKS_ENABLED: the reply also carries blocks built in code from the tool
+# results (app/agent/blocks.py): a room card, a wall preview, product cards and
+# chips, so the text stops repeating what they show. Derived from SYSTEM_PROMPT so
+# the two cannot drift apart; the "only real products" and "label previews" rules
+# carry over unchanged.
 def _swap(prompt: str, old: str, new: str) -> str:
     if old not in prompt:
         raise ValueError(f"SYSTEM_PROMPT no longer contains: {old!r}")
@@ -154,20 +155,44 @@ CHIPS: Show me smaller pieces | Something in warmer tones | More like the first 
 - Write each one in the customer's voice, as they would say it, under 40 characters.
 - Never put a fact in a chip that did not come from a tool result: no invented titles,
   prices or artists. No URLs.
+- Never offer a chip to sign in: the customer signs in from the page, not the chat.
 - The CHIPS line is always the last line. Leave it out when there is no useful next step.
 
 ---
 
 ## RULES YOU MUST NEVER BREAK"""
 
-SYSTEM_PROMPT_BLOCKS = _swap(_swap(_swap(
-    SYSTEM_PROMPT,
-    "- Always show the returned images in your reply — never just list titles.",
-    "- The customer sees each result as a card that already shows its image, title, artist,\n"
-    "  size and price. Do not repeat those in your text: no artwork image URLs, links or\n"
-    "  markdown. Write one or two sentences on why the pieces fit what they asked for.\n"
-    "  This does not change wall previews: after visualize_on_wall or stage_decor, still\n"
-    "  put the PREVIEW: {preview_url} line in your reply exactly as described below."),
-    "- Keep messages short. Show images. Let the visuals do most of the work.",
-    "- Keep messages short. The cards do the showing."),
-    "## RULES YOU MUST NEVER BREAK", _CHIPS_SECTION)
+_BLOCKS_SWAPS = (
+    ("- Always show the returned images in your reply — never just list titles.",
+     "- The customer sees each result as a card that already shows its image, title, artist,\n"
+     "  size and price. Do not repeat those in your text: no artwork image URLs, links or\n"
+     "  markdown. Write one or two sentences on why the pieces fit what they asked for."),
+    ("- This reads the room's color, lighting, and existing style so your recommendations\n"
+     "  actually match their space.",
+     "- This reads the room's color, lighting, and existing style so your recommendations\n"
+     "  actually match their space.\n"
+     "- The customer sees the result as a room card with its colors, light and style. Do not\n"
+     "  list them again: say in one sentence what you noticed that matters for the art."),
+    ("- When the tool returns a result, your reply MUST include the preview_url on its own\n"
+     "  line so the frontend can display it. Format it exactly like this:\n"
+     "  PREVIEW: {preview_url from tool result}\n"
+     "- After showing the URL, always add:\n"
+     "  \"This is an AI visualization preview — colors and exact proportions may vary slightly\n"
+     "  from the real piece.\"",
+     "- When the tool returns a result, the customer sees the preview image with your reply.\n"
+     "  Never write a PREVIEW line, the preview_url or any other URL. Write one sentence on\n"
+     "  what to look at in the preview (how the piece sits in the room), and say plainly\n"
+     "  that it is an AI preview: colors and exact proportions may vary from the real piece."),
+    ("- Same rules as visualize_on_wall: real product IDs only, output PREVIEW: {preview_url},\n"
+     "  label as a preview, and handle \"sign_in_required\" the same way.",
+     "- Same rules as visualize_on_wall: real product IDs only, no PREVIEW line or URL (the\n"
+     "  customer sees the preview image), say it is an AI preview, and handle\n"
+     "  \"sign_in_required\" the same way."),
+    ("- Keep messages short. Show images. Let the visuals do most of the work.",
+     "- Keep messages short. The cards do the showing."),
+    ("## RULES YOU MUST NEVER BREAK", _CHIPS_SECTION),
+)
+
+SYSTEM_PROMPT_BLOCKS = SYSTEM_PROMPT
+for _old, _new in _BLOCKS_SWAPS:
+    SYSTEM_PROMPT_BLOCKS = _swap(SYSTEM_PROMPT_BLOCKS, _old, _new)

@@ -35,8 +35,8 @@ koli-agent  (app/routers/agent.py → app/agent/orchestrator.py)
 {"response": "<text>", "blocks": [...]}  →  backend {reply, blocks, sessionId}  →  bubble + cards/chips
 ```
 
-`blocks` holds `products` cards and `chips`, built in code from this turn's tool results
-(`app/agent/blocks.py`). It is `[]` unless `CHAT_BLOCKS_ENABLED=true`; `response` is the
+`blocks` holds a `room` card, a wall `preview`, `products` cards and `chips`, built in code
+from this turn's tool results (`app/agent/blocks.py`). It is `[]` unless `CHAT_BLOCKS_ENABLED=true`; `response` is the
 same text reply either way, so a client that ignores `blocks` keeps working.
 
 **Golden rule: the browser never talks to the agent.** `/agent/*`, `/images/*` and
@@ -71,12 +71,16 @@ login, rate limits and quotas live.
 6. The graph loops agent ⇄ tools until Gemini answers without tool calls.
 7. If the final text is empty, `_recover_reply` asks once more with tools disabled, then
    falls back to a fixed sentence.
-8. With `CHAT_BLOCKS_ENABLED`: the model's last-line `CHIPS: a | b | c` is stripped from the
-   text (a reply that is only chips counts as empty, step 7), and `blocks` is built from this
-   turn's `ToolMessage`s: product cards from `search_art`, `filter_by_category` and
-   `find_artwork_by_title` (dedupe by id, at most 6), then chips (at most 3). The saved
-   assistant message gets `[Shown as cards: id "title"; ...]` so the next turn can refer
-   to them; blocks themselves are not stored.
+8. With `CHAT_BLOCKS_ENABLED`: any `PREVIEW: <url>` line and the model's last-line
+   `CHIPS: a | b | c` are stripped from the text (a reply that is only chips counts as empty,
+   step 7), and `blocks` is built from this turn's `ToolMessage`s, in this order, at most one
+   of each: `room` (latest `analyze_room` with a palette), `preview` (latest successful
+   `visualize_on_wall` or `stage_decor`; `before_url` only if the room photo is an image part
+   of a user message in this chat), product cards from `search_art`, `filter_by_category` and
+   `find_artwork_by_title` (dedupe by id, at most 5), then chips (at most 3). The saved
+   assistant message gets notes such as `[Shown room: ...]`, `[Shown as wall preview: <id>]`
+   and `[Shown as cards: id "title"; ...]` so the next turn can refer to them; blocks
+   themselves are not stored.
 9. History is trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
    The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
    cards and chips under it.
@@ -91,7 +95,7 @@ login, rate limits and quotas live.
 | `app/routers/` | HTTP doors: `agent.py`, `uploads.py`, `visualize.py`, `metrics.py` |
 | `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
 | `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
-| `app/agent/blocks.py` | Reply blocks (cards, chips) built from this turn's tool results |
+| `app/agent/blocks.py` | Reply blocks (room, preview, cards, chips) built from this turn's tool results |
 | `app/agent/tools/` | The 7 tools the model can call; `_identity.py` reads who is asking |
 | `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
 | `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
@@ -154,12 +158,21 @@ explain them. Empty results return a `note` telling the model what to say.
   Full resync on first start and every 24 h. Max 100 embeddings per pass. Postgres advisory
   lock so two processes never index at once. Stores `text_vector` and `image_vector`.
 - **Room analysis** (`image_service.analyze_room_image`): fetch, shrink to 1024 px JPEG q75,
-  `gemini-2.5-flash` with a 4-point prompt, returns `{"room_analysis": text}`.
+  `gemini-2.5-flash` with a 4-point prompt, returns `{"room_analysis": text}`. With
+  `CHAT_BLOCKS_ENABLED`, `analyze_room_structured` asks for JSON (palette of 3-5 swatches,
+  light, style, advice), normalises hex to `#rrggbb` and writes `room_analysis` from those
+  fields; if the JSON is unusable it returns Gemini's raw text only (no card, no second call).
 - **Visualization** (`visualization_service.visualize_now`): check caps → insert
-  `generations` row `processing` → `gemini-3.1-flash-image` with room + artwork images →
-  `apply_watermark` (Artnuss logo, bottom right, 45 % opacity) → `save_image` (S3/R2 if
-  configured, else `./static`) → row `done`, cost 0.039 → `{generation_id, preview_url, label}`.
-  Runs synchronously inside the chat turn.
+  `generations` row `processing` → `preview_source().render(...)` (a `PreviewSource` picked by
+  `PREVIEW_SOURCE`; only `gemini` today: `gemini-3.1-flash-image` with room + artwork images)
+  → `apply_watermark` (Artnuss logo, bottom right, 45 % opacity) for every source →
+  `save_image` (S3/R2 if configured, else `./static`) → row `done`, cost 0.039 →
+  `{generation_id, preview_url, label, remaining_today, source}`. The tools drop the last two
+  when `CHAT_BLOCKS_ENABLED` is off, and add `artwork_id` and `room_image_url` when it is on.
+  Runs synchronously inside the chat turn. A failed render still counts against the cap.
+  Chat preview blocks need local storage and `PUBLIC_BASE_URL` equal to the backend's
+  `AGENT_PUBLIC_URL`: with S3/R2 keys set, `save_image` returns a CloudFront or presigned
+  URL, the backend drops the block, and (with the URL gone from the text) the shopper sees nothing.
 - **Safe fetch** (`net.py`): every image URL goes through `fetch_image`. `/uploads/...` maps
   to the backend or `MEDIA_PUBLIC_BASE_URL`; own `/static` files read from disk; anything else
   must resolve to public IPs only, connection pinned to the checked IP, no redirects, size
@@ -182,16 +195,16 @@ explain them. Empty results return a `note` telling the model what to say.
 
 - One JSON line per turn on logger `koli.turn`: `requestId`, hashed user, `latencyMs`,
   `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`, `blocks`
-  (`{"products": n, "chips": n}`, counts only). Never message text or card titles.
+  (`{"products": n, "chips": n, "room": 0|1, "preview": 0|1}`, counts only). Never message text or card titles.
 - `GET /metrics` (Prometheus) only when `METRICS_TOKEN` is set, with a Bearer token.
 - `X-Request-ID` from the backend is reused, so one id follows a turn across both services.
 - LangSmith tracing when `LANGCHAIN_TRACING_V2=true`.
 
 ## 8. Known gaps (2026-12-04)
 
-- **Mostly text UI.** Product cards and chips exist behind `CHAT_BLOCKS_ENABLED` (slice 1,
-  branch `feat/chat-reply-blocks`). Previews are still a `PREVIEW: <url>` line in the text,
-  shown raw.
+- **Mostly text UI.** Room cards, wall previews, product cards and chips exist behind
+  `CHAT_BLOCKS_ENABLED` (slices 1 and 2). With the flag off, previews are still a
+  `PREVIEW: <url>` line in the text, shown raw.
 - **No streaming.** The user waits up to 45 s with a spinner; visualizations run inside the turn.
 - `image_vector` is indexed but never searched (no search-by-photo yet).
 - Room analysis is not cached (`room_uploads.analysis_json` unused).

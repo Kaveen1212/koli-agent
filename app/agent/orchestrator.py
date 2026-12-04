@@ -9,8 +9,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages import messages_from_dict, messages_to_dict
 from langgraph.graph import StateGraph, MessagesState
 from langgraph.prebuilt import ToolNode, tools_condition
-from app.agent.blocks import (AgentResponse, cards_note, products_block, split_chips,
-                              strip_cards_note, turn_tool_messages)
+from app.agent.blocks import (AgentResponse, cards_note, own_image_urls, preview_block,
+                              preview_note, products_block, room_block, room_note,
+                              split_chips, strip_cards_note, strip_preview_lines,
+                              turn_tool_messages)
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
 from app.agent.tools import TOOLS
 from app.config import GEMINI_API_KEY, AGENT_MODEL, MAX_HISTORY_TURNS, CHAT_BLOCKS_ENABLED
@@ -189,7 +191,7 @@ def _recover_reply(messages: list, config: dict | None = None) -> str:
 
 def _clean_reply(text: str) -> tuple[str, list]:
     if CHAT_BLOCKS_ENABLED:
-        return split_chips(text)
+        return split_chips(strip_preview_lines(text))
     return strip_cards_note(text), []
 
 
@@ -249,17 +251,22 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
 
     saved, blocks = reply, []
     if CHAT_BLOCKS_ENABLED:
-        products = products_block(turn_tool_messages(result["messages"], user_msg.id))
-        if products:
-            blocks.append(products)
+        results = turn_tool_messages(result["messages"], user_msg.id)
+        room = room_block(results)
+        preview = preview_block(results, own_image_urls(result["messages"]))
+        products = products_block(results)
+        blocks = [b for b in (room, preview, products) if b]
         if chips:
             blocks.append({"type": "chips", "items": chips})
         tracker.blocks = {"products": len(products["items"]) if products else 0,
-                          "chips": len(chips)}
-        # History keeps the text the customer saw, plus which cards were shown,
+                          "chips": len(chips), "room": int(bool(room)),
+                          "preview": int(bool(preview))}
+        # History keeps the text the customer saw, plus what the blocks showed,
         # so "the second one" still resolves next turn. Blocks are not stored.
-        if products:
-            saved = f"{reply}\n\n{cards_note(products)}"
+        notes = [n for n in (room and room_note(room), preview and preview_note(preview),
+                             products and cards_note(products)) if n]
+        if notes:
+            saved = "\n\n".join([reply, *notes])
     if saved != _text_of(last_msg):
         last_msg = AIMessage(content=saved)
     history.append(last_msg)

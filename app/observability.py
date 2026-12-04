@@ -173,7 +173,8 @@ class TurnTracker(BaseCallbackHandler):
         self.input_tokens = 0
         self.output_tokens = 0
         self.recovered_empty_reply = False
-        self.blocks = {"products": 0, "chips": 0}  # counts only, never block contents
+        # counts only, never block contents
+        self.blocks = {"products": 0, "chips": 0, "room": 0, "preview": 0}
         self._lock = threading.Lock()
         self._open_tools: dict = {}
 
@@ -238,8 +239,8 @@ class TurnTracker(BaseCallbackHandler):
                        "total": self.input_tokens + self.output_tokens},
             "hasImage": self.has_image,
             "recoveredEmptyReply": self.recovered_empty_reply,
-            "blocks": {"products": int(self.blocks.get("products", 0)),
-                       "chips": int(self.blocks.get("chips", 0))},
+            "blocks": {k: int(self.blocks.get(k, 0))
+                       for k in ("products", "chips", "room", "preview")},
         }
         if error is not None:
             entry["errorType"] = type(error).__name__  # never the message: it may echo input

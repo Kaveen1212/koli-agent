@@ -1,7 +1,8 @@
 # Interactive chat UI: proposal
 
 Status: proposal, December 2026. Slice 1 (`products` and `chips` blocks, behind the agent's
-`CHAT_BLOCKS_ENABLED`) built on branch `feat/chat-reply-blocks`; the rest is not built yet.
+`CHAT_BLOCKS_ENABLED`) built on branch `feat/chat-reply-blocks`; slice 2 (`room` and `preview`,
+same flag) on `feat/chat-reveal`. The rest is not built yet.
 Mockups: "Interactive art assistant: UI mockups" canvas, https://claude.ai/artifact/4iQ8AV4ZdkYHdf2ivhbpPf
 (private until its owner shares it). All artworks, artists and prices in the mockups are invented.
 
@@ -47,11 +48,16 @@ types it doesn't know.
 | `products` | `items[{id, title, artist, medium, size, price, image_url}]`, `total`, `shop_query?` | `search_art`, `filter_by_category`, `find_artwork_by_title` | ChatCards, MobileChat |
 | `chips` | `items[{label, message}]` | agent, after any reply | ChatCards |
 | `choices` | `groups[{key, label, multi, options[]}]`, `submit_label` | agent, when the ask is vague | ChatPicker |
-| `room` | `palette[{name, hex}]`, `light`, `style`, `free_wall_cm?`, `advice` | `analyze_room` | ChatRoom |
-| `preview` | `generation_id`, `preview_url`, `artwork_id`, `remaining_today` | `visualize_on_wall`, `stage_decor` | ChatPreview |
+| `room` | `palette[{name, hex}]` (1-5, main wall first, hex `#rrggbb`), `light`, `style`, `advice` (built) | `analyze_room` | ChatRoom |
+| `preview` | `generation_id`, `preview_url`, `before_url`, `artwork_id`, `remaining_today`, `source` (built) | `visualize_on_wall`, `stage_decor` | ChatPreview |
 | `compare` | `ids[]`, `rows[{label, values[]}]` | agent over two or three products | ChatCompare |
 | `steps` | `items[{label, detail, state}]`, `state` is `done`, `running` or `waiting` | streamed during a turn | ChatProgress |
 | `page_action` | `action`, `params`, `summary` | agent, see below | Main, MobileShop |
+
+Built blocks come in the order `room`, `preview`, `products`, `chips`, at most one of each.
+`before_url` is the room photo only when it is an image part of a user message in this chat
+(the backend's own upload), else `""`. `remaining_today` is `null` when the per-user cap is off.
+`free_wall_cm` is not built.
 
 `steps` only makes sense once replies stream (server-sent events from agent to backend to
 browser). Until then, skip it.
@@ -111,6 +117,8 @@ it helps ("For your hallway again?"). Phone-to-desktop photo hand-off by QR code
 A real-time AR API is in progress. When it is ready it should plug into the wall preview and
 "your room" mode, and the assistant doubles as a test bed for it. Keep the `preview` block's
 source swappable (Gemini image today, AR later) rather than tying it to `generation_id`.
+The seam exists: `visualization_service.PreviewSource`, picked by `PREVIEW_SOURCE`, and the
+block's `source` field. Every source's output is still capped and watermarked.
 
 ## Suggested order
 
