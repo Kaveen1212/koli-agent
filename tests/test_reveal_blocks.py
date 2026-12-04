@@ -380,3 +380,74 @@ def test_gemini_source_raises_on_a_missing_image(monkeypatch):
                         lambda **k: {"error": "Gemini did not return an image."})
     with pytest.raises(RuntimeError):
         visualization_service.GeminiPreview().render(ROOM_URL, "https://a/art.jpg", "centre")
+
+
+# ── plain-text reply: markdown stripped, card-naming list items dropped ─────
+REAL_REPLY = (
+    "Here are a few pieces that feature charcoal, graphite, and silver tones that might "
+    "fit what you're looking for:\n\n"
+    "* **Silver Mandala** — A delicate ink drawing featuring intricate silver and grey linework.\n"
+    "* **Laughing Girl, Charcoal** — A striking, expressive charcoal drawing with rich grey "
+    "and black shades.\n"
+    "* **Old Man, Graphite Study** — A detailed graphite portrait with subtle tonal shading.\n\n"
+    "If you have a photo of your wall, you can share it and I can show you how one of these "
+    "would look in your space!")
+REAL_TITLES = ["Silver Mandala", "Laughing Girl, Charcoal", "Woman and Ravens, Sketchbook",
+               "Girl in Green with Red Lips", "Old Man, Graphite Study"]
+REAL_TIDY = (
+    "Here are a few pieces that feature charcoal, graphite, and silver tones that might fit "
+    "what you're looking for.\n\n"
+    "If you have a photo of your wall, you can share it and I can show you how one of these "
+    "would look in your space!")
+
+
+def test_drop_card_list_turns_the_real_reply_into_two_sentences():
+    from app.agent.blocks import drop_card_list, plain_text
+    assert plain_text(drop_card_list(REAL_REPLY, REAL_TITLES)) == REAL_TIDY
+
+
+def test_drop_card_list_keeps_items_that_name_no_card():
+    from app.agent.blocks import drop_card_list
+    text = "Try these:\n- Blue Hour, bold\n- Free shipping over $50\n1) blue hour again"
+    assert drop_card_list(text, ["Blue Hour"]) == "Try these:\n- Free shipping over $50"
+
+
+def test_drop_card_list_falls_back_when_nothing_would_be_left():
+    from app.agent.blocks import drop_card_list
+    text = "* Blue Hour\n* Blue Hour"
+    assert drop_card_list(text, ["Blue Hour"]) == text
+    assert drop_card_list("hello", []) == "hello"
+
+
+def test_plain_text_leaves_lone_stars_and_snake_case():
+    from app.agent.blocks import plain_text
+    assert plain_text("5 * 3 = 15 and my_var_name is *fine*") == "5 * 3 = 15 and my_var_name is fine"
+    assert plain_text("__bold__ and _soft_ and **loud**") == "bold and soft and loud"
+
+
+def test_plain_text_links_headings_and_bullets():
+    from app.agent.blocks import plain_text
+    assert plain_text("## Title\n\nSee [the shop](https://x.io/a) now\n\n\n\n* one\n- two") == \
+        "Title\n\nSee the shop now\n\n• one\n• two"
+
+
+def test_flag_on_turn_returns_and_saves_the_tidy_text(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
+    monkeypatch.setattr(orchestrator, "_save_history",
+                        lambda _uid, history: seen.__setitem__("history", history))
+    cards = [{"id": f"p{i}", "title": t, "price": "10", "image_url": ""}
+             for i, t in enumerate(REAL_TITLES)]
+    monkeypatch.setattr(orchestrator.graph, "invoke", lambda state, config=None: {
+        "messages": state["messages"] + [
+            _call("search_art", "c1"), _tool("search_art", cards, "c1"),
+            AIMessage(content=REAL_REPLY)]})
+    monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", True)
+    out = orchestrator.process_message("u1", "grey drawings")
+    assert out["response"] == REAL_TIDY
+    saved = seen["history"][-1].content
+    assert saved.startswith(REAL_TIDY) and "**" not in saved and "[Shown as cards:" in saved
+
+    monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
+    off = orchestrator.process_message("u1", "grey drawings")
+    assert off == {"response": REAL_REPLY, "blocks": []}  # flag off: untouched

@@ -80,7 +80,8 @@ login, rate limits and quotas live.
    `find_artwork_by_title` (dedupe by id, at most 5), then chips (at most 3). The saved
    assistant message gets notes such as `[Shown room: ...]`, `[Shown as wall preview: <id>]`
    and `[Shown as cards: id "title"; ...]` so the next turn can refer to them; blocks
-   themselves are not stored.
+   themselves are not stored. The reply text is made plain text (markdown stripped) and,
+   when there are product cards, list items that name a card are dropped; history stores that text.
 9. History is trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
    The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
    cards and chips under it.

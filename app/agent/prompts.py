@@ -166,7 +166,8 @@ _BLOCKS_SWAPS = (
     ("- Always show the returned images in your reply — never just list titles.",
      "- The customer sees each result as a card that already shows its image, title, artist,\n"
      "  size and price. Do not repeat those in your text: no artwork image URLs, links or\n"
-     "  markdown. Write one or two sentences on why the pieces fit what they asked for."),
+     "  markdown. Never list the pieces, not even as bullet points: write one or two sentences\n"
+     "  on why they fit what they asked for, and let the cards name them."),
     ("- This reads the room's color, lighting, and existing style so your recommendations\n"
      "  actually match their space.",
      "- This reads the room's color, lighting, and existing style so your recommendations\n"
@@ -189,7 +190,8 @@ _BLOCKS_SWAPS = (
      "  customer sees the preview image), say it is an AI preview, and handle\n"
      "  \"sign_in_required\" the same way."),
     ("- Keep messages short. Show images. Let the visuals do most of the work.",
-     "- Keep messages short. The cards do the showing."),
+     "- Keep messages short: one to three sentences of plain text, no lists, bold or other\n"
+     "  markdown, because the chat shows plain text. The cards do the showing."),
     ("## RULES YOU MUST NEVER BREAK", _CHIPS_SECTION),
 )
 

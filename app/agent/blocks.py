@@ -87,6 +87,14 @@ _CARDS_NOTE = re.compile(r"\[Shown (?:as |room:)[^\]]*\]")
 # not reach the text. On a line of its own, or joined onto a sentence.
 _PREVIEW_LINE = re.compile(r"^(?:[^\w\n]|_)*PREVIEW\s*:.*$\n?", re.MULTILINE)
 _PREVIEW_INLINE = re.compile(r"[ \t*_]*\bPREVIEW\s*:\s*\S*")
+_LINK = re.compile(r"\[([^\]\n]+)\]\([^)\s]*\)")
+_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+", re.MULTILINE)
+_BULLET = re.compile(r"^([ \t]*)[*-][ \t]+", re.MULTILINE)
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_BOLD_US = re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)")
+_ITALIC = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
+_ITALIC_US = re.compile(r"(?<!\w)_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?!\w)")
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[*\-\u2022]|\d+[.)])[ \t]+(.*)$")
 _URLISH = re.compile(r"https?:|www\.|://|/uploads/", re.IGNORECASE)
 
 
@@ -264,6 +272,47 @@ def strip_preview_lines(text: str) -> str:
     """Remove `PREVIEW: <url>` from the reply: the preview block shows the image."""
     text = _PREVIEW_INLINE.sub("", _PREVIEW_LINE.sub("", text or ""))
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def plain_text(text: str) -> str:
+    """The chat bubble renders plain text, so drop markdown: emphasis markers that wrap
+    words, `[label](url)` links (keeps the label) and heading marks; a leading `* ` or
+    `- ` becomes `• `. A lone `*` (5 * 3) and snake_case words are left alone."""
+    text = _HEADING.sub("", _LINK.sub(r"\1", text or ""))
+    text = _BULLET.sub(lambda m: m.group(1) + "\u2022 ", text)
+    for pattern in (_BOLD, _BOLD_US, _ITALIC, _ITALIC_US):
+        text = pattern.sub(r"\1", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _norm(text: str) -> str:
+    return plain_text(text).lower().strip(" \t\"'.,;:!?()[]*_-\u2014\u2022")
+
+
+def drop_card_list(text: str, titles: list[str]) -> str:
+    """Remove list items that name a card title: the cards already show them. Items
+    naming no card stay. A paragraph left ending in `:` before the removed items ends
+    in `.` instead. Returns the input unchanged if nothing would be left."""
+    wanted = [t for t in (_norm(t) for t in titles) if t]
+    if not wanted or not text:
+        return text
+    out: list[str] = []
+    anchors: set[int] = set()  # lines just before a removed item
+    for line in text.split("\n"):
+        item = _LIST_ITEM.match(line)
+        if item and any(t in _norm(item.group(1)) for t in wanted):
+            prev = next((i for i in range(len(out) - 1, -1, -1) if out[i].strip()), None)
+            if prev is not None:
+                anchors.add(prev)
+            continue
+        out.append(line)
+    # A colon only introduces a list; with the list gone it ends the sentence.
+    for i in anchors:
+        nxt = next((m for m in out[i + 1:] if m.strip()), "")
+        if out[i].rstrip().endswith(":") and not _LIST_ITEM.match(nxt):
+            out[i] = out[i].rstrip()[:-1] + "."
+    result = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return result or text
 
 
 def room_note(block: RoomBlock) -> str:

@@ -9,7 +9,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages import messages_from_dict, messages_to_dict
 from langgraph.graph import StateGraph, MessagesState
 from langgraph.prebuilt import ToolNode, tools_condition
-from app.agent.blocks import (AgentResponse, cards_note, own_image_urls, preview_block,
+from app.agent.blocks import (AgentResponse, cards_note, drop_card_list, own_image_urls,
+                              plain_text, preview_block,
                               preview_note, products_block, room_block, room_note,
                               split_chips, strip_cards_note, strip_preview_lines,
                               turn_tool_messages)
@@ -255,6 +256,12 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
         room = room_block(results)
         preview = preview_block(results, own_image_urls(result["messages"]))
         products = products_block(results)
+        # The cards show the pieces and the bubble is plain text, so list items that
+        # name a card are dropped and markdown is stripped. Saved history gets the same.
+        if products:
+            reply = drop_card_list(reply, [i["title"] for i in products["items"]])
+        reply = plain_text(reply) or reply
+        saved = reply
         blocks = [b for b in (room, preview, products) if b]
         if chips:
             blocks.append({"type": "chips", "items": chips})
