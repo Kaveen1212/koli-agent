@@ -349,6 +349,15 @@ subsection here. Every block feature also needs `CHAT_BLOCKS_ENABLED`.
 
 ### stop
 
+The storefront's Stop aborts the browser's request; the backend then aborts its agent call
+(both routes, a 499 with nothing written). The stream route always cancels the turn (see
+"Disconnect" above). With `CHAT_STOP_ON_DISCONNECT=true` (`app/routers/agent.py`),
+`/agent/message` does the same (0.5 s poll) and answers 499 to nobody. This is how the
+storefront's Stop works on the `/v1/chat` fallback. A turn stopped before its first model call
+starts no measure prefetch, and a Stop during empty-reply recovery is not logged as a failure.
+A Stop never refunds quota. A preview already rendering finishes, is billed and counts against
+the daily cap.
+
 ### filter-shop
 
 ### choices-compare

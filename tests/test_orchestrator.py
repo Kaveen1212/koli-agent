@@ -143,3 +143,47 @@ def test_real_graph_streams_rows_from_model_and_tools(monkeypatch, saves):
         ("s2", "Putting it together", "", "done"),
     ]
     assert len(saves) == 1
+
+
+def test_cancel_during_recovery_is_not_logged_as_a_failure(monkeypatch, saves, turn_log,
+                                                           caplog):
+    cancel = threading.Event()
+
+    def fake_invoke(state, config=None):
+        return {"messages": state["messages"] + [AIMessage(content="")]}
+
+    class _TextOnly:
+        def invoke(self, msgs, config=None):
+            cancel.set()  # Stop while the recovery call runs
+            config["callbacks"][1].on_chat_model_start({}, [[]], run_id=uuid.uuid4())
+            return AIMessage(content="never")
+
+    class _Model:
+        def bind_tools(self, *a, **k):
+            return _TextOnly()
+
+    monkeypatch.setattr(orchestrator.graph, "invoke", fake_invoke)
+    monkeypatch.setattr(orchestrator, "model", _Model())
+    caplog.set_level(logging.INFO, logger="app.agent.orchestrator")
+    with pytest.raises(TurnCancelled):
+        orchestrator.process_message("u1", "hi", on_step=lambda _r: None, cancel=cancel)
+    assert saves == [] and json.loads(turn_log[-1])["status"] == "cancelled"
+    assert not any("Empty-reply recovery failed" in r.getMessage() for r in caplog.records)
+
+
+def test_cancel_before_the_first_call_starts_no_prefetch(monkeypatch, saves):
+    cancel = threading.Event()
+    cancel.set()
+    prefetched = []
+
+    def fake_invoke(state, config=None):
+        config["callbacks"][1].on_chat_model_start({}, [[]], run_id=uuid.uuid4())
+        return {"messages": state["messages"] + [AIMessage(content="x")]}
+
+    monkeypatch.setattr(orchestrator, "_prefetch_measurement",
+                        lambda *a, **k: prefetched.append(a))
+    monkeypatch.setattr(orchestrator.graph, "invoke", fake_invoke)
+    with pytest.raises(TurnCancelled):
+        orchestrator.process_message("u1", "hi", image_url="https://x.example/r.jpg",
+                                     cancel=cancel)
+    assert prefetched == [] and saves == []
