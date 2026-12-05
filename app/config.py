@@ -128,6 +128,19 @@ MEASURE_PREFETCH_SITE_DAY: int = int(os.getenv("MEASURE_PREFETCH_SITE_DAY", "200
 # Measured source: also blend the pasted art with a Gemini image call (guarded; costs one
 # image call). Off by default, the relight was unreliable.
 MEASURED_RELIGHT: bool = os.getenv("MEASURED_RELIGHT", "false").strip().lower() in ("1", "true", "yes", "on")
+# Speed knobs for the measuring call (app/services/measure_options.py). The defaults send
+# today's call exactly; scripts/bench_measure.py decides whether any other value is worth it.
+# Thinking effort of the measure call: minimal|low|medium|high, or an integer token budget
+# ("" = the model's default).
+MEASURE_THINKING: str = os.getenv("MEASURE_THINKING", "").strip()
+# Long edge in pixels of the photo the model sees (snapping always runs at full size).
+MEASURE_INPUT_PX: int = int(os.getenv("MEASURE_INPUT_PX", "1600"))
+# Gemini media resolution for the photo: low|medium|high ("" = the model's default).
+MEASURE_MEDIA_RESOLUTION: str = os.getenv("MEASURE_MEDIA_RESOLUTION", "").strip().lower()
+# Ask for the answer through a JSON response schema (and short labels) instead of prompt-only.
+MEASURE_SCHEMA: bool = os.getenv("MEASURE_SCHEMA", "false").strip().lower() in ("1", "true", "yes", "on")
+# Parallel measuring calls whose median is used (clamped to 1..5; each one is paid).
+MEASURE_ENSEMBLE: int = int(os.getenv("MEASURE_ENSEMBLE", "1"))
 
 # How many past conversation turns to keep in history sent to the model.
 MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "20"))
