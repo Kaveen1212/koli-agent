@@ -278,6 +278,24 @@ explain them. Empty results return a `note` telling the model what to say.
   `MEASURE_TIMEOUT_S` (default 40 s) for all its attempts: 429/503 are retried (2, 4, 8 s
   back-off) only while 5 s would remain, and each attempt's HTTP timeout is the time left.
   Anonymous turns never prefetch.
+  Speed knobs (`app/services/measure_options.py`, read per call; the defaults send today's call
+  exactly): `MEASURE_THINKING` (`""`, `minimal|low|medium|high` or an integer budget),
+  `MEASURE_INPUT_PX` (1600, the long edge the model sees; snapping stays at full size),
+  `MEASURE_MEDIA_RESOLUTION` (`""`, `low|medium|high`), `MEASURE_SCHEMA` (false: send a JSON
+  response schema and ask for 3-word labels) and `MEASURE_ENSEMBLE` (1, clamped to 1..5: that many
+  parallel calls, the median of the valid ones, `combine()`). Each call is timed into
+  `koli_agent_measure_seconds{model,outcome}` (ok, invalid, error) and logged as one `measure:`
+  line without URLs. Same photo, new URL: uploads get random names, so the cache is also keyed by
+  the photo's SHA-256 and placement (`_aliases`, 256 entries, pointing at the URL it was first
+  measured under); an identical file uploaded again reuses that measurement, cached or still
+  running (a prefetch of the twin upload reuses it too, without a paid call). No flag: any error
+  there is a plain cache miss. Each ensemble measurement has its own thread pool; the ledger charges
+  `MEASURE_COST` (per call) times the ensemble size. Benchmark (spends Gemini credit, `--dry-run`
+  does not): `python scripts/bench_measure.py --env .env --rooms DIR --runs 3 --out DIR
+  [--variants a,b] [--ref earlier/results.jsonl] [--max-usd 3 --yes] [--refs-report]`; it writes
+  `results.jsonl` and `summary.md` (p50/p90, spread, error against `base`, a PASS/FAIL gate).
+  The defaults only change after someone reads `summary.md`, together with `MEASURE_TIMEOUT_S`
+  and `MEASURE_COST`.
   Progress hook: `render(..., on_step=cb)` calls `cb(step, detail)` with `measuring`, `placing`
   (detail "<w> x <h> cm"), `lighting` and `painting` (Gemini fallback or relight); a failing callback
   is ignored. `visualize_now(on_step=...)` passes it through; no tool uses it yet.

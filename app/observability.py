@@ -53,6 +53,11 @@ MEASURE_PREFETCH_UNUSED_USD = Counter(
     "Estimated USD of prefetched measurements dropped from the cache before any preview used "
     "them. Used ones are charged to the preview's generations row.",
     registry=REGISTRY)
+MEASURE_SECONDS = Histogram(
+    "koli_agent_measure_seconds",
+    "Wall-measuring model calls: seconds per call, by model and outcome (ok, invalid, error).",
+    ["model", "outcome"], buckets=(2, 4, 6, 8, 10, 13, 16, 20, 25, 30, 40, 60),
+    registry=REGISTRY)
 
 INDEX_RUNS = Counter("koli_agent_index_runs_total", "Catalogue indexer passes.",
                      ["result"], registry=REGISTRY)
@@ -135,6 +140,10 @@ def record_measure_prefetch(outcome: str, unused_usd: float = 0.0) -> None:
     MEASURE_PREFETCHES.labels(outcome=outcome).inc()
     if unused_usd > 0:
         MEASURE_PREFETCH_UNUSED_USD.inc(unused_usd)
+
+
+def record_measure(model: str, outcome: str, seconds: float) -> None:
+    MEASURE_SECONDS.labels(model=model, outcome=outcome).observe(seconds)
 
 
 def record_index_run(stats: Optional[dict], failed: bool) -> None:
