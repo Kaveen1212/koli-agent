@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
+from typing import Annotated, AsyncIterator, Awaitable, Callable, Literal, Optional
 
 from app.agent.orchestrator import process_message
 from app.agent.steps import TurnCancelled
@@ -61,6 +61,27 @@ class PageContext(BaseModel):
         return self
 
 
+# taste-colour: the shopper's taps (app/agent/moments.py). Same bounds as the backend's
+# dto/moment.dto.ts.
+_ProductId = Annotated[str, Field(min_length=1, max_length=40, pattern=PRODUCT_ID_PATTERN)]
+
+
+class TasteRequest(BaseModel):
+    """The last taste deck: the works the shopper would hang, and the ones passed over."""
+    model_config = ConfigDict(extra="forbid")
+
+    liked:  list[_ProductId] = Field(max_length=12)
+    passed: list[_ProductId] = Field(max_length=12)
+
+
+class ColourRequest(BaseModel):
+    """A swatch tapped on the room card."""
+    model_config = ConfigDict(extra="forbid")
+
+    hex:  str = Field(pattern=r"^#[0-9a-f]{6}$")
+    name: str = Field(max_length=24, pattern=r"^\p{L}[\p{L} '-]{0,23}$")
+
+
 class AgentRequest(BaseModel):
     # The backend's SendChatDto already bounds these; the agent re-checks
     # rather than trusting the caller, and refuses fields it does not know.
@@ -81,6 +102,8 @@ class AgentRequest(BaseModel):
     # choices-compare: (none planned)
 
     # taste-colour: taste, colour
+    taste:     Optional[TasteRequest] = None
+    colour:    Optional[ColourRequest] = None
 
     # wall-true-size: (none planned)
 
@@ -110,6 +133,7 @@ def _turn_kwargs(body: AgentRequest) -> dict:
     # choices-compare: (none planned)
 
     # taste-colour: taste, colour
+    ctx.update({k: v.model_dump() for k, v in (("taste", body.taste), ("colour", body.colour)) if v})
 
     # wall-true-size: (none planned)
 

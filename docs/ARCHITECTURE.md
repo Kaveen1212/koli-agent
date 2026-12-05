@@ -187,7 +187,7 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `filter_shop(category, medium, search, price_min, price_max, sort, start_over)` | Patches the shopper's /shop filters (from `page.shop`, via the run config) and counts the result; the turn makes a `page_action` block of it. Only with `CHAT_BLOCKS_ENABLED` and `CHAT_PAGE_ACTIONS_ENABLED` | backend public `GET /v1/products?limit=1` (`count_shop_products`) |
 | `ask_choices(topics)` | 2-3 topic groups (budget, size, style, category, medium, room) the shopper taps (`choices` block); `CHAT_CHOICES_ENABLED` | `catalogue_facets` (budget bands, categories and mediums from the newest 50 works, cached 10 min) |
 | `compare_works(artwork_ids)` | Two or three works side by side: price, size, shape, medium, framing (`compare` block); `CHAT_COMPARE_ENABLED` | backend `/internal/products/by-ids` |
-| `taste_deck` | Planned: taste-colour. Pairs of works to pick between (`taste_deck` block) | |
+| `taste_deck()` | taste-colour (`CHAT_TASTE_ENABLED`). 3-4 pairs of contrasting works to pick between (`taste_deck` block) | `taste_service.deck` (`artwork_embeddings` + backend `/internal/products/by-ids`) |
 | `hang_gallery_wall` | Planned: wall-true-size. Several works on one wall (`gallery` block) | |
 | `draft_commission` | Planned: commission. A commission brief for an artist (`commission` block) | |
 
@@ -427,6 +427,38 @@ no choices on the reply just before, replace the chips and cut the text to one i
 History gets `[Shown as comparison: id "title"; ...]` or `[Shown as choices: <labels>]`.
 
 ### taste-colour
+
+Flags `CHAT_TASTE_ENABLED` and `CHAT_COLOUR_MATCH_ENABLED` (both default off; `app/agent/moments.py`
+and `app/services/colour_service.py`), plus `INDEX_PALETTE_MAX_PER_RUN` (default 50).
+
+- **Request.** `taste: {liked[], passed[]}` (at most 12 product ids each) and
+  `colour: {hex, name}` on both routes (`TasteRequest`, `ColourRequest` in `app/routers/agent.py`,
+  `extra="forbid"`). `_turn_kwargs` puts them in `context["taste"]` / `context["colour"]`.
+- **Turn part** `app/agent/turn_parts/moments.py`: `before` runs `moments.run(context)` (taste wins
+  over colour). It looks the works up before the model runs and gives the model a note (titles
+  inside `<catalogue_data>`, "call no tool, do not list the works"). `after` replaces any card list
+  with the moment's cards and adds the `taste` or `colour` block; otherwise a `taste_deck` tool
+  call becomes the deck and the chips are dropped. The room card gets `matchable: true` when colour
+  match is on and `colour_service.ready()` (at least 6 unsold works with a palette, cached 60 s).
+  The prompt section "## TASTE PICKS" is added with the taste flag.
+- **Tool** `taste_deck()` (`app/agent/tools/taste.py`), step row "Choosing works to show you".
+  `taste_service.deck()`: `min(4, catalogue_size // 4)` rounds (fewer than 3: no deck), 40 random
+  unsold vectors (image vector first), farthest-point order, each next work paired with the
+  remaining one farthest from it; works without an image are dropped.
+  `taste_service.infer(liked, passed)`: centre = mean(liked) - 0.3 x mean(passed), the 20 nearest
+  unseen works, 5 picks; traits from catalogue facts only (a colour family, a category or a medium
+  shared by 2+ liked works, "Under $X").
+- **History notes**: `[Shown as taste deck: id "title"; ...]`, `[Shown as taste: picked id "title",
+  ...; passed id, ...; traits a, b]`, `[Shown as colour match: #hex name]`.
+- **Palettes** (`app/services/palette.py`, `colour_service.py`): columns `palette JSONB`
+  (`[{hex, share}]`, top 5 colours of the first image after an 8 % crop, merged below ΔE76 8, shares
+  under 0.04 dropped) and `palette_hash CHAR(64)` (the `content_hash` it was read from) on
+  `artwork_embeddings`, migration `a05c3f9e1b27`. With colour match on, each indexer pass fills up
+  to `INDEX_PALETTE_MAX_PER_RUN` missing or stale palettes under the advisory lock (image downloads
+  only, no Gemini); `scripts/backfill_palettes.py` fills the rest. A work matches a colour by
+  Σ share x max(0, 1 - ΔE/25) >= 0.06.
+- **Before turning colour match on**: `alembic upgrade head`, then
+  `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib uv run --frozen --no-sync python scripts/backfill_palettes.py`.
 
 ### wall-true-size
 
