@@ -451,3 +451,14 @@ def test_flag_on_turn_returns_and_saves_the_tidy_text(monkeypatch):
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
     off = orchestrator.process_message("u1", "grey drawings")
     assert off == {"response": REAL_REPLY, "blocks": []}  # flag off: untouched
+
+
+def test_gemini_source_forwards_size_framing_and_gen_type(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(visualization_service, "generate_wall_visualization",
+                        lambda **k: seen.update(k) or {"image_bytes": b"i"})
+    visualization_service.GeminiPreview().render(
+        ROOM_URL, "https://a/art.jpg", "centre",
+        width_cm=60.0, height_cm=80.0, framing="FRAMED", gen_type="decor")
+    assert (seen["width_cm"], seen["height_cm"], seen["framing"], seen["gen_type"]) == (
+        60.0, 80.0, "FRAMED", "decor")

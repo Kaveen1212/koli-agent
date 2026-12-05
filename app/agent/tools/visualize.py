@@ -3,6 +3,7 @@ from langchain_core.tools import tool
 from app.agent.tools._identity import SIGN_IN_REQUIRED, signed_in_user_id
 from app.config import CHAT_BLOCKS_ENABLED
 from app.services.backend_client import absolute_media_url
+from app.services.image_service import positive_cm
 from app.services.search_service import get_product_by_id
 from app.services.visualization_service import visualize_now, RateLimitExceeded
 
@@ -35,6 +36,9 @@ def visualize_on_wall(room_image_url: str, artwork_id: str, config: RunnableConf
             artwork_url=absolute_media_url(artwork_url),
             placement=placement,
             gen_type="wall",
+            width_cm=positive_cm(row.get("widthCm")),
+            height_cm=positive_cm(row.get("heightCm")),
+            framing=row.get("framing"),
         )
     except RateLimitExceeded as e:
         return {"error": str(e)}

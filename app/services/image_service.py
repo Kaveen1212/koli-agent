@@ -131,10 +131,76 @@ def analyze_room_structured(image_url: str) -> dict:
     return {"room_analysis": room_analysis_text(fields), **fields}
 
 
+_NO_MURAL = ("never turn it into a mural, wallpaper or wall covering: "
+             "the wall must stay visible all around it.")
+
+
+def positive_cm(value) -> float | None:
+    """A backend Decimal arrives as a string ("60.00"); None when absent or unusable."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 and v != float("inf") else None
+
+
+def wall_prompt(placement_hint: str, width_cm: float | None = None,
+                height_cm: float | None = None, framing: str | None = None) -> str:
+    """The wall-preview prompt. With real dimensions it pins the artwork to its true size
+    and proportions; without them it asks for a realistic single-artwork size.
+    """
+    w, h = positive_cm(width_cm), positive_cm(height_cm)
+    if framing == "FRAMED":
+        frame = ("It is framed: keep the frame visible as it appears in image 2, "
+                 "or a slim simple frame if none shows.")
+    else:  # UNFRAMED, FRAME_AVAILABLE or unknown: sold without a frame
+        frame = "It is an unframed canvas: show the canvas edge and add no frame."
+    if w is None or h is None:
+        return (
+            "Image 1 is a photo of a room. Image 2 is an artwork. Hang exactly this artwork, "
+            f"as one single piece, {placement_hint} in image 1.\n"
+            "Draw it at a realistic size for a single artwork in a home, judged against things "
+            "in the room whose size is known, such as a bed, a door or a bedside table.\n"
+            "Keep the proportions of image 2 exactly. Do not crop, stretch, extend, tile or "
+            f"repaint it, and {_NO_MURAL}\n"
+            f"{frame}\n"
+            "Match the room's lighting and perspective. Keep everything else in the room unchanged."
+        )
+    shape = "portrait" if h > w else "landscape" if w > h else "square"
+    return (
+        f"Image 1 is a photo of a room. Image 2 is an artwork that is {w:g} cm wide and "
+        f"{h:g} cm tall ({shape}). Hang exactly this artwork, as one single piece, "
+        f"{placement_hint} in image 1.\n"
+        f"Real-world scale matters most. Draw it at {w:g} x {h:g} cm, judged against things in "
+        "the room whose size is known: a double or king bed is 140 to 200 cm wide, a door is "
+        "about 200 cm tall, a bedside table about 50 cm tall and 50 cm wide, a ceiling about "
+        f"250 to 280 cm high. For example, it should be about {w / 180:.0%} of the width of a "
+        "king-size bed.\n"
+        f"Keep its proportions exactly {w:g}:{h:g}. Do not crop, stretch, extend, tile or "
+        f"repaint it, and {_NO_MURAL}\n"
+        f"{frame}\n"
+        "Match the room's lighting and perspective. Keep everything else in the room unchanged."
+    )
+
+
+def _decor_prompt(placement_hint: str) -> str:
+    """The original prompt, still used for décor staging (gen_type "decor")."""
+    return (
+        f"Place the artwork from image 2 {placement_hint} in image 1. "
+        "Match the room lighting and perspective. "
+        "Do not change the artwork's colors or composition. "
+        "Keep all other room contents unchanged."
+    )
+
+
 def generate_wall_visualization(
     room_image_url: str,
     artwork_image_url: str,
     placement_hint: str = "centered on the main wall",
+    width_cm: float | None = None,
+    height_cm: float | None = None,
+    framing: str | None = None,
+    gen_type: str = "wall",
 ) -> dict:
     """Download both images and ask Gemini to composite the artwork onto the wall.
     Returns the generated image bytes, mime type, and a preview label.
@@ -148,12 +214,8 @@ def generate_wall_visualization(
         contents=[
             types.Part.from_bytes(data=room_bytes,    mime_type="image/jpeg"),
             types.Part.from_bytes(data=artwork_bytes, mime_type="image/jpeg"),
-            (
-                f"Place the artwork from image 2 {placement_hint} in image 1. "
-                "Match the room lighting and perspective. "
-                "Do not change the artwork's colors or composition. "
-                "Keep all other room contents unchanged."
-            ),
+            (wall_prompt(placement_hint, width_cm, height_cm, framing)
+             if gen_type == "wall" else _decor_prompt(placement_hint)),
         ],
         config=types.GenerateContentConfig(
             response_modalities=["IMAGE", "TEXT"],

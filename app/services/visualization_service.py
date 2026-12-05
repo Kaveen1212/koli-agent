@@ -64,17 +64,26 @@ class PreviewSource(Protocol):
     """
     name: str
 
-    def render(self, room_url: str, artwork_url: str, placement: str) -> bytes: ...
+    def render(self, room_url: str, artwork_url: str, placement: str, *,
+               width_cm: float | None = None, height_cm: float | None = None,
+               framing: str | None = None,
+               gen_type: str = "wall") -> bytes: ...
 
 
 class GeminiPreview:
     name = "gemini"
 
-    def render(self, room_url: str, artwork_url: str, placement: str) -> bytes:
+    def render(self, room_url: str, artwork_url: str, placement: str, *,
+               width_cm: float | None = None, height_cm: float | None = None,
+               framing: str | None = None, gen_type: str = "wall") -> bytes:
         result = generate_wall_visualization(
             room_image_url=room_url,
             artwork_image_url=artwork_url,
             placement_hint=placement,
+            width_cm=width_cm,
+            height_cm=height_cm,
+            framing=framing,
+            gen_type=gen_type,
         )
         if "error" in result:
             raise RuntimeError(result["error"])
@@ -94,16 +103,23 @@ def preview_source() -> PreviewSource:
 
 
 def _render(room_url: str, artwork_url: str, placement: str,
-            source: PreviewSource | None = None) -> bytes:
+            source: PreviewSource | None = None, *, width_cm: float | None = None,
+            height_cm: float | None = None, framing: str | None = None,
+            gen_type: str = "wall") -> bytes:
     """Render the composite with `source` (default: the configured one) and apply
-    the Artnuss watermark.
+    the Artnuss watermark. Size and framing reach the source only when known.
     """
     source = source or preview_source()
-    return apply_watermark(source.render(room_url, artwork_url, placement))
+    size = {k: v for k, v in (("width_cm", width_cm), ("height_cm", height_cm),
+                              ("framing", framing)) if v is not None}
+    if gen_type != "wall":
+        size["gen_type"] = gen_type
+    return apply_watermark(source.render(room_url, artwork_url, placement, **size))
 
 
 def visualize_now(user_id: str, room_url: str, artwork_url: str,
-                  placement: str, gen_type: str = "wall") -> dict:
+                  placement: str, gen_type: str = "wall", *, width_cm: float | None = None,
+                  height_cm: float | None = None, framing: str | None = None) -> dict:
     """Synchronous path (used by the agent tool). Enforces the daily limits,
     renders, stores, records the generation, and returns the preview URL.
     """
@@ -125,7 +141,8 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
         db.commit()
 
         source = preview_source()
-        watermarked = _render(room_url, artwork_url, placement, source)
+        watermarked = _render(room_url, artwork_url, placement, source, width_cm=width_cm,
+                              height_cm=height_cm, framing=framing, gen_type=gen_type)
         _, preview_url = save_image(watermarked, prefix="generations",
                                     filename=f"{generation_id}.jpg")
 

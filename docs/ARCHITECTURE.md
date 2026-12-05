@@ -165,7 +165,7 @@ explain them. Empty results return a `note` telling the model what to say.
   fields; if the JSON is unusable it returns Gemini's raw text only (no card, no second call).
 - **Visualization** (`visualization_service.visualize_now`): check caps → insert
   `generations` row `processing` → `preview_source().render(...)` (a `PreviewSource` picked by
-  `PREVIEW_SOURCE`; only `gemini` today: `gemini-3.1-flash-image` with room + artwork images)
+  `PREVIEW_SOURCE`; only `gemini` today: `gemini-3.1-flash-image` with room + artwork images; the prompt carries the work's size and framing from the backend; queued `/visualize` worker renders, `app/worker/tasks.py`, carry no size and get the generic realistic-size prompt)
   → `apply_watermark` (Artnuss logo, bottom right, 45 % opacity) for every source →
   `save_image` (S3/R2 if configured, else `./static`) → row `done`, cost 0.039 →
   `{generation_id, preview_url, label, remaining_today, source}`. The tools drop the last two
