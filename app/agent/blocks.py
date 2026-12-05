@@ -68,7 +68,8 @@ class AgentResponse(TypedDict):
 
 
 # Tools whose results are product cards (backend_client.to_card).
-PRODUCT_TOOLS = frozenset({"search_art", "filter_by_category", "find_artwork_by_title"})
+PRODUCT_TOOLS = frozenset({"search_art", "similar_to", "filter_by_category",
+                           "find_artwork_by_title"})
 MAX_PRODUCTS = 5  # the prompt presents 3 to 5 options
 MAX_CHIPS = 3
 MAX_CHIP_CHARS = 40

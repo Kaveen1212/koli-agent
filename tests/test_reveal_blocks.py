@@ -34,7 +34,7 @@ def _preview(**extra):
 def test_system_prompt_is_pinned():
     # With CHAT_BLOCKS_ENABLED off the model must get exactly today's prompt.
     digest = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()
-    assert digest == "c299bfc9f4b70ca899fa9e69ba43d14a3762527593b996238c1f8c0cb7aafd3c"
+    assert digest == "231c7c5aead8d31a4edde18d43cd163927f069186cf6a09944898740be0bc0cb"
 
 
 # ── room_block ──────────────────────────────────────────────────────────────

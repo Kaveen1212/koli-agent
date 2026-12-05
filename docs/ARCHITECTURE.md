@@ -97,7 +97,7 @@ login, rate limits and quotas live.
 | `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
 | `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
 | `app/agent/blocks.py` | Reply blocks (room, preview, cards, chips) built from this turn's tool results |
-| `app/agent/tools/` | The 7 tools the model can call; `_identity.py` reads who is asking |
+| `app/agent/tools/` | The 8 tools the model can call; `_identity.py` reads who is asking |
 | `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
 | `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
 | `app/worker/` | RQ job for async visualizations (not deployed) |
@@ -120,6 +120,7 @@ login, rate limits and quotas live.
 | Tool | Does | Backed by |
 |---|---|---|
 | `search_art(query, category, price_max)` | Semantic search, up to 5 cards | `search_service.search_artworks` |
+| `similar_to(artwork_id, price_max)` | Nearest works to one artwork by its stored text vector, itself left out, up to 5 cards | `search_service.similar_artworks` (`artwork_embeddings` + backend `/internal/products/by-ids`) |
 | `filter_by_category(category, limit)` | Category list, no vectors | backend `/internal/products/lookup` |
 | `find_artwork_by_title(title)` | Title → card with id | backend `/internal/products/lookup` |
 | `get_item_details(artwork_id)` | Full facts for one product | backend `/internal/products/by-ids` |
@@ -224,7 +225,7 @@ explain them. Empty results return a `note` telling the model what to say.
 - **No streaming.** The user waits up to 45 s with a spinner; visualizations run inside the turn.
 - `image_vector` is indexed but never searched (no search-by-photo yet).
 - Room analysis is not cached (`room_uploads.analysis_json` unused).
-- `SYSTEM_PROMPT` says "five tools" (there are seven) and promises editing an existing
+- `SYSTEM_PROMPT` says "five tools" (there are eight) and promises editing an existing
   visualization, which no tool supports.
 - The async `/visualize/*` routes and the RQ worker are unused in production.
 - The product page's "See it on your wall" (`WallPreview.tsx`) is a separate client-side

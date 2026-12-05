@@ -44,6 +44,39 @@ def _nearest_ids(query_vector: list[float], limit: int) -> list[str]:
         db.close()
 
 
+def _neighbour_ids(artwork_id: str, limit: int) -> list[str]:
+    """Ids nearest to one indexed artwork, closest first, the artwork itself left out.
+
+    Uses that artwork's own stored text_vector, so no embedding call. An artwork
+    that is not indexed, or has no text vector, has no neighbours. The id is a
+    bind parameter: it may come from the model, and so from the visitor.
+    """
+    db = SessionLocal()
+    try:
+        rows = db.execute(
+            text(
+                """
+                WITH src AS (
+                    SELECT text_vector
+                    FROM artwork_embeddings
+                    WHERE artwork_id = :id AND text_vector IS NOT NULL
+                )
+                SELECT e.artwork_id
+                FROM artwork_embeddings e, src
+                WHERE e.sold_at IS NULL
+                  AND e.text_vector IS NOT NULL
+                  AND e.artwork_id <> :id
+                ORDER BY e.text_vector <=> src.text_vector
+                LIMIT :limit
+                """
+            ),
+            {"id": artwork_id, "limit": limit},
+        )
+        return [row["artwork_id"] for row in rows.mappings().all()]
+    finally:
+        db.close()
+
+
 def search_artworks(query: str, category: str = "",
                     price_max: float = 0, limit: int = 5) -> list:
     """Find artworks by meaning — 'calm earthy tones' works, not just keywords."""
@@ -70,6 +103,25 @@ def search_artworks(query: str, category: str = "",
     if price_max:
         products = [p for p in products if float(p.get("price") or 0) <= price_max]
 
+    return products[:limit]
+
+
+def similar_artworks(artwork_id: str, price_max: float = 0, limit: int = 5) -> list:
+    """Sellable works closest to `artwork_id`, never that work itself.
+
+    Same rows as search_artworks (backend products, similarity order), so the tool
+    turns them into the same cards. price_max 0 means no limit.
+    """
+    candidate_ids = _neighbour_ids(artwork_id, limit * _CANDIDATE_MULTIPLIER)
+    if not candidate_ids:
+        return []
+    try:
+        products = products_by_ids(candidate_ids)
+    except BackendUnavailable:
+        return []
+    products = [p for p in products if p.get("id") != artwork_id]
+    if price_max:
+        products = [p for p in products if float(p.get("price") or 0) <= price_max]
     return products[:limit]
 
 
