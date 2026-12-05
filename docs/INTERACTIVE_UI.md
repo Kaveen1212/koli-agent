@@ -60,7 +60,7 @@ types it doesn't know.
 | `colour` | `hex`, `name` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, after a swatch tap | |
 | `commission` | `artwork`, `artist{name, photo_url}`, `sizes`, `size_index`, `colour`, `colour_index`, `budgets`, `budget_index`, `note` (planned: commission, `CHAT_COMMISSION_ENABLED`) | `draft_commission` | |
 | `steps` | `items[{label, detail, state}]`, `state` is `done`, `running` or `waiting` | streamed during a turn | ChatProgress |
-| `page_action` | `action` (`"filter_shop"`), `params` (full filter set), `summary`, `total` (planned: filter-shop, `CHAT_PAGE_ACTIONS_ENABLED`) | `filter_shop`, see below | Main, MobileShop |
+| `page_action` | `action` (`"filter_shop"`), `params` (the FULL filter set: `q` ≤ 80, `category` ≤ 60, `medium` ≤ 60, `seller_id` `^[A-Za-z0-9_-]{1,40}$`, `min_price`/`max_price` 0 to 10,000,000 with at most 2 decimals, `sort` `featured\|price_asc`; a missing key means cleared), `summary` (≤ 120, built in code), `total` (int ≥ 0 or null). Unknown keys are stripped; a bad value or min > max drops the block (built: filter-shop, `CHAT_PAGE_ACTIONS_ENABLED`) | `filter_shop`, see below | Main, MobileShop |
 
 Built blocks come in the order `room`, `preview`, `products`, `chips`, at most one of each
 (with turn parts, `BLOCK_ORDER` in `app/agent/turn_parts/__init__.py`).
@@ -112,7 +112,7 @@ extras.
 
 | Field | Shape (browser, camelCase; agent, snake_case) | Track |
 |---|---|---|
-| `page.shop` | `page` is `{productId}` or `{shop: {q, category, medium, sellerId, minPrice, maxPrice, sort}}`, exactly one | planned: filter-shop |
+| `page.shop` | `page` is `{productId}` or `{shop: {q, category, medium, sellerId, minPrice, maxPrice, sort}}`, exactly one (agent: `{product_id}` or `{shop: {q, category, medium, seller_id, min_price, max_price, sort}}`). `{shop: {}}` means /shop with no filters. Limits as in `page_action.params`; an unknown key, `{}` or both kinds is a 400 (backend) or 422 (agent). Sent: the storefront sends it on /shop; the agent hands it to the turn as `context["shop_filters"]` | built: filter-shop |
 | `taste` | `{liked[], passed[]}`, at most 12 ids each | planned: taste-colour |
 | `colour` | `{hex, name}` | planned: taste-colour |
 

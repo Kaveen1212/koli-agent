@@ -4,11 +4,11 @@ import json
 import logging
 import threading
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from typing import AsyncIterator, Awaitable, Callable, Optional
+from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
 
 from app.agent.orchestrator import process_message
 from app.agent.steps import TurnCancelled
@@ -25,12 +25,36 @@ logger = logging.getLogger(__name__)
 PRODUCT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
 
 
-class PageContext(BaseModel):
-    """The page the shopper has open. Only the id: the agent looks the work up itself
-    (app/agent/focus.py) and never trusts a title from the browser."""
+class ShopContext(BaseModel):
+    """The /shop filters the shopper has open (filter-shop). Typed by the shopper, so the
+    turn treats them as data (page_actions.shop_page_note). `{}` means /shop, no filters.
+    Same limits as the backend's ShopPageDto."""
     model_config = ConfigDict(extra="forbid")
 
-    product_id: str = Field(min_length=1, max_length=40, pattern=PRODUCT_ID_PATTERN)
+    q:         Optional[str] = Field(None, max_length=80)
+    category:  Optional[str] = Field(None, max_length=60)
+    medium:    Optional[str] = Field(None, max_length=60)
+    seller_id: Optional[str] = Field(None, pattern=PRODUCT_ID_PATTERN)
+    min_price: Optional[float] = Field(None, ge=0, le=10_000_000, strict=True)
+    max_price: Optional[float] = Field(None, ge=0, le=10_000_000, strict=True)
+    sort:      Optional[Literal["featured", "price_asc"]] = None
+
+
+class PageContext(BaseModel):
+    """The page the shopper has open: exactly one of a work's id or the shop's filters.
+    Only the id for a work: the agent looks it up itself (app/agent/focus.py) and never
+    trusts a title from the browser."""
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: Optional[str] = Field(None, min_length=1, max_length=40,
+                                      pattern=PRODUCT_ID_PATTERN)
+    shop: Optional[ShopContext] = None
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if (self.product_id is None) == (self.shop is None):
+            raise ValueError("page needs exactly one of product_id and shop")
+        return self
 
 
 class AgentRequest(BaseModel):
@@ -76,6 +100,8 @@ def _turn_kwargs(body: AgentRequest) -> dict:
     # stop: (none planned)
 
     # filter-shop: shop (from page.shop)
+    if body.page and body.page.shop is not None:
+        ctx["shop_filters"] = body.page.shop.model_dump(exclude_none=True)
 
     # choices-compare: (none planned)
 
