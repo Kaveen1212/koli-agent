@@ -165,12 +165,27 @@ explain them. Empty results return a `note` telling the model what to say.
   fields; if the JSON is unusable it returns Gemini's raw text only (no card, no second call).
 - **Visualization** (`visualization_service.visualize_now`): check caps → insert
   `generations` row `processing` → `preview_source().render(...)` (a `PreviewSource` picked by
-  `PREVIEW_SOURCE`; only `gemini` today: `gemini-3.1-flash-image` with room + artwork images; the prompt carries the work's size and framing from the backend; queued `/visualize` worker renders, `app/worker/tasks.py`, carry no size and get the generic realistic-size prompt)
+  `PREVIEW_SOURCE`: `measured` (default) or `gemini`; see below; a future AR source plugs in here)
   → `apply_watermark` (Artnuss logo, bottom right, 45 % opacity) for every source →
   `save_image` (S3/R2 if configured, else `./static`) → row `done`, cost 0.039 →
   `{generation_id, preview_url, label, remaining_today, source}`. The tools drop the last two
   when `CHAT_BLOCKS_ENABLED` is off, and add `artwork_id` and `room_image_url` when it is on.
   Runs synchronously inside the chat turn. A failed render still counts against the cap.
+  Sources. `measured` (`app/services/measured_preview.py`) is for wall previews with known
+  `width_cm`/`height_cm`: one vision call (`MEASURE_MODEL`, default `gemini-pro-latest`, temperature 0)
+  finds pixels per cm from size references on the main wall, plus the wall bounds, the art centre and
+  the top of any furniture or ledge under it; code then pastes the real artwork at exactly
+  width x height cm (22 cm above that furniture, else centred 150 cm above the floor), with light
+  matching, a contact shadow and a canvas side edge when not framed. The measurement is cached
+  in-process per room URL. Cost: one vision call and no image-model call (none at all on a cache
+  hit). `MEASURED_RELIGHT=true` adds one guarded Gemini image call to blend the art; the result is
+  kept only if the art is intact and the wall barely changed, else the code-placed image stays.
+  Fallback: décor staging, missing dimensions, a measurement that fails validation (fewer than two
+  usable size references) or an artwork too big for the photo all delegate to `gemini`
+  (`gemini-3.1-flash-image` with room + artwork images; the prompt carries the work's size and
+  framing from the backend). Queued `/visualize` worker renders (`app/worker/tasks.py`) carry no
+  size, so they use `gemini` with the generic realistic-size prompt. The fallback reason is logged
+  as a code, never the URLs or text.
   Chat preview blocks need local storage and `PUBLIC_BASE_URL` equal to the backend's
   `AGENT_PUBLIC_URL`: with S3/R2 keys set, `save_image` returns a CloudFront or presigned
   URL, the backend drops the block, and (with the URL gone from the text) the shopper sees nothing.

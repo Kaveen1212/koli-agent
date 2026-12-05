@@ -102,9 +102,19 @@ MAX_GLOBAL_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GLOBAL_GENERATIONS_PER_
 CHAT_BLOCKS_ENABLED: bool = os.getenv("CHAT_BLOCKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 
 # Where wall previews are rendered (visualization_service.preview_source).
-# "gemini" is the only source today; a real-time AR source plugs in later.
+# "measured" (default) measures the room and pastes the artwork at its real size, and falls
+# back to "gemini" (a Gemini image edit) when it cannot. A real-time AR source plugs in later.
 # An unknown value logs a warning and uses gemini.
-PREVIEW_SOURCE: str = os.getenv("PREVIEW_SOURCE", "gemini").strip().lower()
+PREVIEW_SOURCE: str = os.getenv("PREVIEW_SOURCE", "measured").strip().lower()
+
+# Vision model that measures the room for the measured source. Keep temperature-0 stable
+# models only: smaller models varied 2x between runs.
+MEASURE_MODEL: str = os.getenv("MEASURE_MODEL", "gemini-pro-latest")
+# Estimated USD of the one vision call that measures a room (cost ledger).
+MEASURE_COST: float = float(os.getenv("MEASURE_COST", "0.01"))
+# Measured source: also blend the pasted art with a Gemini image call (guarded; costs one
+# image call). Off by default, the relight was unreliable.
+MEASURED_RELIGHT: bool = os.getenv("MEASURED_RELIGHT", "false").strip().lower() in ("1", "true", "yes", "on")
 
 # How many past conversation turns to keep in history sent to the model.
 MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "20"))

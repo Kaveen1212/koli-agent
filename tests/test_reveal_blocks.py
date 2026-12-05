@@ -331,6 +331,7 @@ def test_check_daily_limits_returns_the_users_count(service, monkeypatch):
 @pytest.mark.parametrize("cap,expected", [(20, 14), (6, 0), (0, None)])
 def test_remaining_today_counts_this_render(service, monkeypatch, cap, expected):
     monkeypatch.setattr(visualization_service, "MAX_GENERATIONS_PER_DAY", cap)
+    monkeypatch.setattr(visualization_service, "PREVIEW_SOURCE", "gemini")
     monkeypatch.setattr(visualization_service, "_render", lambda *a, **k: b"img")
     out = visualization_service.visualize_now("u1", ROOM_URL, "https://a/art.jpg", "centre")
     assert out["remaining_today"] == expected and out["source"] == "gemini"
@@ -462,3 +463,29 @@ def test_gemini_source_forwards_size_framing_and_gen_type(monkeypatch):
         width_cm=60.0, height_cm=80.0, framing="FRAMED", gen_type="decor")
     assert (seen["width_cm"], seen["height_cm"], seen["framing"], seen["gen_type"]) == (
         60.0, 80.0, "FRAMED", "decor")
+
+
+@pytest.mark.parametrize("returned,source,cost", [
+    (None, "measured", 0.039),                       # legacy: plain bytes
+    ("rendered", "gemini", 0.049)])
+def test_visualize_now_records_what_a_source_reports(service, monkeypatch, returned, source, cost):
+    from app.services.preview_types import Rendered
+    recorded = []
+
+    class DB(_DB):
+        def execute(self, stmt, params=None):
+            recorded.append(params or {})
+
+    class Src:
+        name = "measured"
+
+        def render(self, room_url, artwork_url, placement, **kw):
+            return Rendered(b"raw", "gemini", 0.049) if returned else b"raw"
+
+    monkeypatch.setattr(visualization_service, "SessionLocal", DB)
+    monkeypatch.setattr(visualization_service, "preview_source", lambda: Src())
+    monkeypatch.setattr(visualization_service, "apply_watermark", lambda b: b)
+    monkeypatch.setattr(visualization_service, "COST_PER_GENERATION", 0.039)
+    out = visualization_service.visualize_now("u1", ROOM_URL, "https://a/art.jpg", "centre")
+    assert out["source"] == source
+    assert [p["cost"] for p in recorded if "cost" in p] == [pytest.approx(cost)]

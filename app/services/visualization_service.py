@@ -16,6 +16,8 @@ from app.config import (
     PREVIEW_SOURCE,
 )
 from app.services.image_service import generate_wall_visualization
+from app.services.measured_preview import MeasuredPreview
+from app.services.preview_types import Rendered
 from app.services.watermark import apply_watermark
 from app.services.storage_service import save_image
 
@@ -61,13 +63,15 @@ def check_daily_limits(user_id: str) -> int:
 class PreviewSource(Protocol):
     """Where a preview image comes from. A real-time AR source plugs in here later.
     _render watermarks whatever a source returns, and visualize_now caps it.
+    A source may return plain bytes (recorded as this source at COST_PER_GENERATION) or a
+    Rendered, which says which source really made the image and what it cost.
     """
     name: str
 
     def render(self, room_url: str, artwork_url: str, placement: str, *,
                width_cm: float | None = None, height_cm: float | None = None,
                framing: str | None = None,
-               gen_type: str = "wall") -> bytes: ...
+               gen_type: str = "wall") -> "bytes | Rendered": ...
 
 
 class GeminiPreview:
@@ -90,11 +94,12 @@ class GeminiPreview:
         return result["image_bytes"]
 
 
-_SOURCES: dict[str, PreviewSource] = {"gemini": GeminiPreview()}
+_gemini = GeminiPreview()
+_SOURCES: dict[str, PreviewSource] = {"gemini": _gemini, "measured": MeasuredPreview(_gemini)}
 
 
 def preview_source() -> PreviewSource:
-    """The source PREVIEW_SOURCE names; gemini when it names none."""
+    """The source PREVIEW_SOURCE names (measured by default); gemini when it names none."""
     source = _SOURCES.get(PREVIEW_SOURCE)
     if source is None:
         logger.warning("PREVIEW_SOURCE names no known source; using gemini")
@@ -105,16 +110,20 @@ def preview_source() -> PreviewSource:
 def _render(room_url: str, artwork_url: str, placement: str,
             source: PreviewSource | None = None, *, width_cm: float | None = None,
             height_cm: float | None = None, framing: str | None = None,
-            gen_type: str = "wall") -> bytes:
+            gen_type: str = "wall") -> "bytes | Rendered":
     """Render the composite with `source` (default: the configured one) and apply
     the Artnuss watermark. Size and framing reach the source only when known.
+    Returns bytes for a source that returned bytes, a Rendered for one that returned that.
     """
     source = source or preview_source()
     size = {k: v for k, v in (("width_cm", width_cm), ("height_cm", height_cm),
                               ("framing", framing)) if v is not None}
     if gen_type != "wall":
         size["gen_type"] = gen_type
-    return apply_watermark(source.render(room_url, artwork_url, placement, **size))
+    out = source.render(room_url, artwork_url, placement, **size)
+    if isinstance(out, Rendered):
+        return Rendered(apply_watermark(out.image), out.source, out.cost)
+    return apply_watermark(out)
 
 
 def visualize_now(user_id: str, room_url: str, artwork_url: str,
@@ -141,9 +150,11 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
         db.commit()
 
         source = preview_source()
-        watermarked = _render(room_url, artwork_url, placement, source, width_cm=width_cm,
-                              height_cm=height_cm, framing=framing, gen_type=gen_type)
-        _, preview_url = save_image(watermarked, prefix="generations",
+        rendered = _render(room_url, artwork_url, placement, source, width_cm=width_cm,
+                           height_cm=height_cm, framing=framing, gen_type=gen_type)
+        if not isinstance(rendered, Rendered):  # legacy: bytes from the configured source
+            rendered = Rendered(rendered, source.name, COST_PER_GENERATION)
+        _, preview_url = save_image(rendered.image, prefix="generations",
                                     filename=f"{generation_id}.jpg")
 
         db.execute(text("""
@@ -152,7 +163,7 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
                 result_object_key = :key, cost = :cost
             WHERE id = :id
         """), {"url": preview_url, "key": f"generations/{generation_id}.jpg",
-               "cost": COST_PER_GENERATION, "id": generation_id})
+               "cost": rendered.cost, "id": generation_id})
         db.commit()
 
         return {"generation_id": generation_id, "preview_url": preview_url,
@@ -160,7 +171,7 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
                 # This one is already counted: the row above was inserted first.
                 "remaining_today": (max(0, MAX_GENERATIONS_PER_DAY - used - 1)
                                     if MAX_GENERATIONS_PER_DAY else None),
-                "source": source.name}
+                "source": rendered.source}
 
     except Exception:
         db.execute(text("UPDATE generations SET status = 'failed' WHERE id = :id"),
