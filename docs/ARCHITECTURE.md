@@ -96,6 +96,48 @@ login, rate limits and quotas live.
    The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
    cards and chips under it.
 
+### Streamed steps (`POST /agent/message/stream`)
+
+Same body (`page` included: its `product_id` reaches the turn as `focus_id`, so a streamed turn
+gets the same focus note, `[Viewing]` history note and card exclusion), same `X-Service-Token`
+check (`Depends(require_service_token)`) and same `process_message` as `/agent/message`, which is
+unchanged. The answer is `text/event-stream`,
+one `data: <json>\n\n` frame per event (ASCII JSON):
+
+- `{"type":"step","id":"s1","label":"...","detail":"","state":"running"|"done"|"failed"}`; the same
+  id updates a row; ids run `s1`, `s2`, … per turn.
+- then exactly one `{"type":"done","response":...,"blocks":[...]}` (what `/agent/message` returns)
+  or `{"type":"error"}` (never any text: an exception message may echo the visitor's input).
+
+`app/routers/agent.py` runs the turn in the thread pool and hands frames to the event loop through
+an `asyncio.Queue`. Rows come from `StepEmitter` (`app/agent/steps.py`), a callback handler added
+after `TurnTracker` only for this route. Labels are fixed strings filled only from backend or DB
+facts (product title, catalogue size, result counts), never from tool arguments:
+
+| Source | Row | Done detail |
+|---|---|---|
+| first model call, with a photo | Looking at your photo (none without a photo) | |
+| later model calls | Putting it together | |
+| `search_art` | Looking through {n} works (`search_service.catalogue_size`, counted only on this route, cached 60 s) | {k} found |
+| `filter_by_category` | Browsing the collection | {k} found |
+| `similar_to` | Finding similar works | {k} found |
+| `find_artwork_by_title` / `get_item_details` | Finding that piece / Checking the details | title |
+| `analyze_room` | Reading your room photo | |
+| `visualize_on_wall`, measured | Measuring your wall → Hanging {title} at its real size (detail "45 × 65 cm") → Matching the light → Painting the preview | |
+| `visualize_on_wall`, otherwise | Placing {title} on your wall | |
+| `stage_decor` | Placing {title} in your photo | |
+
+A tool's `{"error": ...}` marks its open row failed. Tools that report their own rows use
+`ToolSteps(config)`: a `dispatch_custom_event` sent with the tool run's own config (the
+`config` argument a tool receives is the ToolNode's, whose run id parallel tools share).
+`visualize_on_wall` passes `on_step` down to `MeasuredPreview.render`. Step reporting never
+raises into a tool or the turn.
+
+Disconnect: when the backend drops the connection, the stream is cancelled (or a 0.5 s poll of
+`request.is_disconnected()` sees it) and the turn's cancel `threading.Event` is set. The next
+model or tool call then raises `TurnCancelled`: no history is saved and the turn logs status
+`cancelled`. A Gemini call already running (a wall preview too) finishes and is paid for.
+
 ## 4. Inside the agent
 
 ### File map
@@ -194,6 +236,36 @@ explain them. Empty results return a `note` telling the model what to say.
   in-process per room URL. Cost: one vision call and no image-model call (none at all on a cache
   hit). `MEASURED_RELIGHT=true` adds one guarded Gemini image call to blend the art; the result is
   kept only if the art is intact and the wall barely changed, else the code-placed image stays.
+  Line snapping: right after a measurement, each traced horizontal line is snapped onto the real
+  image edge (whole-line search, +-3 degrees and +-2 % of the height, on blurred luminance; numpy);
+  lines with no edge are dropped, so fewer than two lines means a flat wall, and a warp whose
+  taller side is over 1.35x its shorter side is also flat. The cache stores the snapped lines.
+  Measuring ahead: when a signed-in user's turn carries a room photo and `PREVIEW_SOURCE` is
+  `measured`, `orchestrator._run_turn` starts the measurement in a 2-worker background pool
+  (`prefetch_measurement`) while the model loop runs; `visualize_on_wall` then waits for that same
+  in-flight call (at most `PREFETCH_WAIT_S` = `MEASURE_TIMEOUT_S` + 5 s) instead of starting another.
+  Placements that name no particular spot ("centred above the bed", "over the sofa": filler words
+  plus at most one main-furniture noun, `is_generic_hint`) reuse the default-placement measurement;
+  a specific spot ("left of the window") measures fresh, so the prompt tells the model to leave
+  `placement` at its default unless the customer named one. A failed prefetch (or a wait that
+  timed out) sends that preview straight to the Gemini fallback, never to a second measure call.
+  Caps: before the paid call the background job (off the turn's path) runs
+  `allow_measure_prefetch`: `check_daily_limits(record=False)` for that user, then an in-memory
+  daily counter of paid prefetches (`MEASURE_PREFETCH_PER_USER_DAY`, default 20;
+  `MEASURE_PREFETCH_SITE_DAY`, default 2000; hashed user keys, reset at the UTC date change).
+  Over any limit, or on a failed check, it makes no call and logs `measure prefetch: capped`.
+  The counter is per process and lost on restart; the backend's chat quota is the hard bound.
+  Cost: each signed-in photo turn under the caps costs one measure call (~$0.01), even when no
+  preview follows. The cache entry carries that cost unclaimed; the first preview that uses it
+  writes it to its `generations` row, later ones pay 0. One dropped from the cache unused is
+  counted in Prometheus (`koli_agent_measure_prefetch_unused_usd_total`, and
+  `koli_agent_measure_prefetch_total{outcome}`). The measure call has one deadline of
+  `MEASURE_TIMEOUT_S` (default 40 s) for all its attempts: 429/503 are retried (2, 4, 8 s
+  back-off) only while 5 s would remain, and each attempt's HTTP timeout is the time left.
+  Anonymous turns never prefetch.
+  Progress hook: `render(..., on_step=cb)` calls `cb(step, detail)` with `measuring`, `placing`
+  (detail "<w> x <h> cm"), `lighting` and `painting` (Gemini fallback or relight); a failing callback
+  is ignored. `visualize_now(on_step=...)` passes it through; no tool uses it yet.
   Fallback: décor staging, missing dimensions, a measurement that fails validation (fewer than two
   usable size references) or an artwork too big for the photo all delegate to `gemini`
   (`gemini-3.1-flash-image` with room + artwork images; the prompt carries the work's size and
@@ -223,7 +295,7 @@ explain them. Empty results return a `note` telling the model what to say.
 
 ## 7. Observability
 
-- One JSON line per turn on logger `koli.turn`: `requestId`, hashed user, `latencyMs`,
+- One JSON line per turn on logger `koli.turn` (status `ok`, `error` or `cancelled`): `requestId`, hashed user, `latencyMs`,
   `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`, `blocks`
   (`{"products": n, "chips": n, "room": 0|1, "preview": 0|1}`, counts only). Never message text or card titles.
 - `GET /metrics` (Prometheus) only when `METRICS_TOKEN` is set, with a Bearer token.
@@ -235,7 +307,8 @@ explain them. Empty results return a `note` telling the model what to say.
 - **Mostly text UI.** Room cards, wall previews, product cards and chips exist behind
   `CHAT_BLOCKS_ENABLED` (slices 1 and 2). With the flag off, previews are still a
   `PREVIEW: <url>` line in the text, shown raw.
-- **No streaming.** The user waits up to 45 s with a spinner; visualizations run inside the turn.
+- **No reply-text streaming.** `/agent/message/stream` streams progress rows only; the reply
+  arrives whole in the `done` frame (the text is rewritten after the graph ends).
 - `image_vector` is indexed but never searched (no search-by-photo yet).
 - Room analysis is not cached (`room_uploads.analysis_json` unused).
 - `SYSTEM_PROMPT` says "five tools" (there are eight) and promises editing an existing
@@ -249,5 +322,5 @@ explain them. Empty results return a `note` telling the model what to say.
 | Goal | Agent | Backend | Frontend |
 |---|---|---|---|
 | Structured replies (cards, previews, chips) | Collect `ToolMessage` results in `_run_turn`, return `blocks` next to `response` | Pass `blocks` through in `chat.service.ts` | Render blocks in `ChatPanel.tsx` `Bubble` |
-| Streaming progress | `graph.stream(...)` + an SSE route | Proxy SSE from `/v1/chat` | Read the stream in `chatApi` |
+| Streaming progress | Rows in `app/agent/steps.py`; route `/agent/message/stream` | Proxy SSE as `/v1/chat/stream` | Read the stream in `chatApi` |
 | New tool | New file in `app/agent/tools/`, add to `TOOLS`, document in `prompts.py`, test in `tests/test_tools.py` | Only if it needs new product data (`/internal/*`) | Only if it returns a new block type |

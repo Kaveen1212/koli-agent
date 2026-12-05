@@ -1,15 +1,23 @@
+import asyncio
 import hmac
+import json
+import logging
+import threading
 
 from pydantic import BaseModel, ConfigDict, Field
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from typing import Optional
+from fastapi.responses import StreamingResponse
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from app.agent.orchestrator import process_message
+from app.agent.steps import TurnCancelled
 from app.config import INTERNAL_SERVICE_TOKEN
 from app.observability import request_id_from
+from app.security import require_service_token
 
 router = APIRouter(prefix="/agent", tags=["agent"])
+logger = logging.getLogger(__name__)
 
 
 # A product id as the backend mints it (Prisma cuid), or any id of the same alphabet.
@@ -75,4 +83,93 @@ async def send_message(
         request.image_url,
         request_id,
         focus_id=request.page.product_id if request.page else None,
+    )
+
+
+# --- streamed steps ---------------------------------------------------------
+# POST /agent/message/stream: same body (page included) and token as /agent/message. Answers
+# text/event-stream, one `data: <json>\n\n` frame per event:
+#   {"type":"step","id":"s1","label":"...","detail":"","state":"running"|"done"|"failed"}
+#   then exactly one {"type":"done","response":...,"blocks":[...]} or {"type":"error"}.
+# The error frame never carries text: an exception message may echo the visitor's input.
+
+DISCONNECT_POLL_S = 0.5
+_END = object()
+_ERROR_FRAME = 'data: {"type":"error"}\n\n'
+_running: set = set()  # keeps the worker tasks referenced until they finish
+
+
+def _frame(event: dict) -> str:
+    # ASCII-only JSON, so a frame never splits inside a multi-byte character.
+    return f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+
+
+async def _turn_frames(body: AgentRequest, request_id: str,
+                       is_disconnected: Callable[[], Awaitable[bool]]) -> AsyncIterator[str]:
+    """Run the turn in a worker thread and yield its frames as they come.
+
+    The thread hands frames to the event loop through an asyncio.Queue. If the caller
+    goes away (the stream is cancelled, or a poll finds the connection closed), the
+    turn's cancel flag is set: it stops before its next model or tool call and saves
+    nothing. A Gemini call already running still finishes.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    cancel = threading.Event()
+
+    def put(item) -> None:  # from worker threads
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            pass  # the loop is gone: nobody is listening any more
+
+    def work() -> None:
+        final = _ERROR_FRAME
+        try:
+            out = process_message(body.user_id, body.message, body.image_url, request_id,
+                                  focus_id=body.page.product_id if body.page else None,
+                                  on_step=lambda row: put(_frame(row)), cancel=cancel)
+            final = _frame({"type": "done", "response": out["response"],
+                            "blocks": out["blocks"]})
+        except TurnCancelled:
+            logger.info("stream turn cancelled")
+        except Exception as exc:
+            logger.warning("stream turn failed: %s", type(exc).__name__)
+        put(final)
+        put(_END)
+
+    task = asyncio.ensure_future(run_in_threadpool(work))
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+
+    finished = False
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), DISCONNECT_POLL_S)
+            except asyncio.TimeoutError:
+                if await is_disconnected():
+                    return
+                continue
+            if item is _END:
+                finished = True
+                return
+            yield item
+    finally:
+        if not finished:
+            cancel.set()
+
+
+@router.post("/message/stream", dependencies=[Depends(require_service_token)])
+async def stream_message(
+    body: AgentRequest,
+    request: Request,
+    x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
+):
+    request_id = request_id_from(x_request_id)
+    return StreamingResponse(
+        _turn_frames(body, request_id, request.is_disconnected),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
+                 "X-Request-ID": request_id},
     )

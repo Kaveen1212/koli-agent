@@ -2,6 +2,7 @@ import os
 import json
 import base64
 import logging
+import threading
 import uuid
 import httpx
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -17,11 +18,16 @@ from app.agent.blocks import (AgentResponse, cards_note, drop_card_list, own_ima
                               turn_tool_messages)
 from app.agent.focus import focus_note, load_focus, viewing_note, with_viewing_note
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
+from app.agent.steps import StepEmitter, TurnCancelled
 from app.agent.tools import TOOLS
-from app.config import GEMINI_API_KEY, AGENT_MODEL, MAX_HISTORY_TURNS, CHAT_BLOCKS_ENABLED
+from app.agent.tools._identity import signed_in_user_id
+from app.config import (GEMINI_API_KEY, AGENT_MODEL, MAX_HISTORY_TURNS, CHAT_BLOCKS_ENABLED,
+                        PREVIEW_SOURCE)
 from app.database import SessionLocal
 from app.observability import TurnTracker, request_id_from
+from app.services.measured_preview import prefetch_measurement
 from app.services.net import UnsafeImageURL, fetch_image
+from app.services.visualization_service import allow_measure_prefetch
 from sqlalchemy import text
 
 os.environ["GOOGLE_API_KEY"] = GEMINI_API_KEY
@@ -211,19 +217,34 @@ def _clean_reply(text: str) -> tuple[str, list]:
     return strip_cards_note(text), []
 
 
+_PHOTO_PREFIXES = ("http://", "https://", "/uploads/")
+
+
 def process_message(user_id: str, message: str, image_url: str = None,
                     request_id: str | None = None,
-                    focus_id: str | None = None) -> AgentResponse:
+                    focus_id: str | None = None, on_step=None,
+                    cancel: threading.Event | None = None) -> AgentResponse:
     """One chat turn: {"response": text, "blocks": [...]} (blocks is [] unless
     CHAT_BLOCKS_ENABLED). Emits exactly one JSON log line (observability.TurnTracker)
     whether it succeeds or raises; the line carries no message text or raw ids.
     `focus_id` is the product id of the page the shopper has open (format-checked by
-    the router), or None.
+    the router), or None. Both routes pass it.
+
+    Stream route only: `on_step(row)` gets each progress row (app/agent/steps.py), and
+    once `cancel` is set the turn raises TurnCancelled before its next model or tool
+    call, saves no history and logs status "cancelled". Without them nothing changes.
     """
     tracker = TurnTracker(request_id or request_id_from(None), user_id,
                           has_image=bool(image_url))
+    steps = None
+    if on_step is not None or cancel is not None:
+        steps = StepEmitter(on_step, cancel, has_photo=bool(
+            image_url and image_url.startswith(_PHOTO_PREFIXES)))
     try:
-        out = _run_turn(user_id, message, image_url, tracker, focus_id=focus_id)
+        out = _run_turn(user_id, message, image_url, tracker, steps, focus_id=focus_id)
+    except TurnCancelled:
+        tracker.finish("cancelled")
+        raise
     except Exception as exc:
         tracker.finish("error", exc)
         raise
@@ -231,8 +252,30 @@ def process_message(user_id: str, message: str, image_url: str = None,
     return out
 
 
+def _prefetch_measurement(config: dict, image_url: str) -> None:
+    """Start measuring the room photo while the model thinks, so a wall preview does not
+    wait for it. Signed-in users only (previews are theirs alone) and only when the measured
+    source is configured. The measurement is paid, so the background job first checks the
+    daily caps (two COUNT queries) and the in-process prefetch counter
+    (`allow_measure_prefetch`): a capped user, or a failed check, makes no call and logs
+    "capped". Fire and forget: never fails or delays the turn. Logs a reason code only.
+    """
+    try:
+        if PREVIEW_SOURCE != "measured":
+            return
+        user_id = signed_in_user_id(config)
+        if not user_id:
+            logger.info("measure prefetch: skipped (anon)")
+            return
+        reason = prefetch_measurement(image_url, allow=lambda: allow_measure_prefetch(user_id))
+        logger.info("measure prefetch: %s", reason)
+    except Exception:
+        logger.info("measure prefetch: error")
+
+
 def _run_turn(user_id: str, message: str, image_url: str | None,
-              tracker: TurnTracker, focus_id: str | None = None) -> AgentResponse:
+              tracker: TurnTracker, steps: StepEmitter | None = None,
+              focus_id: str | None = None) -> AgentResponse:
     history = _load_history(user_id)
     # The work whose page is open: facts from the backend, never from the request.
     # None for no page, an unknown or unpublished work, or a backend that is down.
@@ -259,8 +302,12 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     # Tools read the caller's identity from the config (see tools/_identity.py),
     # not from their own arguments, which the model — and so the visitor — picks.
     # agent_node reads this turn's focus note from it too; the config is not saved.
+    # The tracker stays first; the step emitter (stream route only) follows it.
+    callbacks = [tracker] + ([steps] if steps is not None else [])
     config = {"configurable": {"user_id": user_id, "focus_note": note},
-              "callbacks": [tracker]}
+              "callbacks": callbacks}
+    if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
+        _prefetch_measurement(config, image_url)
     result = graph.invoke({"messages": history}, config=config)
     last_msg = result["messages"][-1]
     # History may hold `[Shown as cards: ...]` notes even with the flag off (kill
@@ -270,7 +317,7 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     if not reply:
         tracker.recovered_empty_reply = True
         reply, chips = _clean_reply(
-            _recover_reply(result["messages"], config={"callbacks": [tracker]}, note=note))
+            _recover_reply(result["messages"], config={"callbacks": callbacks}, note=note))
         if not reply:
             reply, chips = _FALLBACK_REPLY, []  # the fixed reply never carries chips
         last_msg = AIMessage(content=reply)
@@ -306,5 +353,7 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
         last_msg = AIMessage(content=saved)
     history.append(last_msg)
 
+    if steps is not None:
+        steps.check_cancel()  # the caller left during the last call: save nothing
     _save_history(user_id, history)
     return {"response": reply, "blocks": blocks}

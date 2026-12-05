@@ -103,6 +103,17 @@ def test_a_turn_with_focus_sends_the_note_saves_the_viewing_note_and_drops_the_o
     assert reply.content.endswith('[Shown as cards: c2 "Blue Jays"]')
 
 
+def test_a_streamed_turn_with_focus_gets_the_same_note_viewing_note_and_exclusion(turn):
+    rows = []
+    out = orchestrator.process_message("anon:x", "similar works under $1,000", focus_id="c1",
+                                       on_step=rows.append)
+    configurable = turn["config"]["configurable"]
+    assert configurable["focus_note"] == focus.focus_note(WORK)
+    assert any(type(cb).__name__ == "StepEmitter" for cb in turn["config"]["callbacks"])
+    assert [i["id"] for i in out["blocks"][0]["items"]] == ["c2"]
+    assert turn["history"][-2].content == 'similar works under $1,000\n\n[Viewing: c1 "Heavenly Skies"]'
+
+
 def test_an_unknown_work_gives_a_normal_turn(turn):
     out = orchestrator.process_message("anon:x", "what size is it?", focus_id="c404")
     assert turn["config"]["configurable"]["focus_note"] is None

@@ -41,7 +41,8 @@ def _body_models():
 
 def test_every_json_body_forbids_extra_fields_and_bounds_strings():
     models = list(_body_models())
-    assert {path for path, _ in models} >= {"/agent/message", "/visualize/wall"}
+    assert {path for path, _ in models} >= {"/agent/message", "/agent/message/stream",
+                                            "/visualize/wall"}
     for path, model in models:
         assert model.model_config.get("extra") == "forbid", f"{path}: {model.__name__} allows unknown fields"
         for name, field in model.model_fields.items():
@@ -98,3 +99,142 @@ def test_upload_rejects_files_over_the_size_cap(monkeypatch):
     monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", 64)
     res, saved = _upload(monkeypatch, PNG + b"\x00" * 64, "a.png", "image/png")
     assert res.status_code == 413 and saved == {}
+
+
+# ── POST /agent/message/stream ──────────────────────────────────────────────
+import asyncio  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+
+from app import security  # noqa: E402
+from app.agent.steps import TurnCancelled  # noqa: E402
+from app.routers import agent as agent_router  # noqa: E402
+
+STREAM = "/agent/message/stream"
+SECRET = "my-secret-message-text"
+
+
+def _frames(text: str) -> list[dict]:
+    """Every frame is `data: <json>` and ends with a blank line."""
+    assert text.endswith("\n\n")
+    chunks = text[:-2].split("\n\n")
+    assert all(c.startswith("data: ") and "\n" not in c for c in chunks)
+    return [json.loads(c[len("data: "):]) for c in chunks]
+
+
+def test_stream_needs_the_service_token(monkeypatch):
+    called = []
+    monkeypatch.setattr(agent_router, "process_message", lambda *a, **k: called.append(1))
+    client = TestClient(app)
+    body = {"user_id": "u1", "message": "hi"}
+    assert client.post(STREAM, json=body).status_code == 401
+    assert client.post(STREAM, json=body,
+                       headers={"X-Service-Token": "wrong"}).status_code == 401
+    monkeypatch.setattr(security, "INTERNAL_SERVICE_TOKEN", "")
+    assert client.post(STREAM, json=body, headers=TOKEN).status_code == 503
+    assert called == []
+
+
+def test_stream_validates_the_body_like_message():
+    client = TestClient(app)
+    ok = {"user_id": "u1", "message": "hi"}
+    assert client.post(STREAM, headers=TOKEN, json={**ok, "role": "admin"}).status_code == 422
+    assert client.post(STREAM, headers=TOKEN, json={**ok, "message": "x" * 4001}).status_code == 422
+
+
+def test_stream_sends_steps_then_exactly_one_done(monkeypatch):
+    def fake(user_id, message, image_url, request_id, focus_id=None, on_step=None,
+             cancel=None):
+        assert isinstance(cancel, threading.Event)
+        on_step({"type": "step", "id": "s1", "label": "Measuring your wall", "detail": "",
+                 "state": "running"})
+        on_step({"type": "step", "id": "s1", "label": "Measuring your wall",
+                 "detail": "45 × 65 cm", "state": "done"})
+        return {"response": "Here it is.", "blocks": [{"type": "chips", "items": ["More"]}]}
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    res = TestClient(app).post(STREAM, headers={**TOKEN, "X-Request-ID": "req-1"},
+                               json={"user_id": "u1", "message": "hi"})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert res.headers["x-request-id"] == "req-1"
+    frames = _frames(res.text)
+    assert [f["type"] for f in frames] == ["step", "step", "done"]
+    assert frames[1]["detail"] == "45 × 65 cm"
+    assert frames[-1] == {"type": "done", "response": "Here it is.",
+                          "blocks": [{"type": "chips", "items": ["More"]}]}
+    assert res.text.isascii()
+
+
+def test_stream_failure_is_one_bare_error_frame(monkeypatch):
+    def fake(*_a, on_step=None, **_k):
+        on_step({"type": "step", "id": "s1", "label": "x", "detail": "", "state": "running"})
+        raise RuntimeError(f"gemini said: {SECRET}")
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    res = TestClient(app).post(STREAM, headers=TOKEN, json={"user_id": "u1", "message": SECRET})
+    frames = _frames(res.text)
+    assert [f["type"] for f in frames] == ["step", "error"]
+    assert frames[-1] == {"type": "error"} and SECRET not in res.text
+
+
+def test_client_disconnect_cancels_the_turn(monkeypatch):
+    """The real ASGI path: the backend drops the connection after the first frame."""
+    finished = threading.Event()
+    seen = {}
+
+    def fake(*_a, on_step=None, cancel=None, **_k):
+        on_step({"type": "step", "id": "s1", "label": "x", "detail": "", "state": "running"})
+        seen["cancelled"] = cancel.wait(5)
+        finished.set()
+        raise TurnCancelled()
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    body = json.dumps({"user_id": "u1", "message": "hi"}).encode()
+
+    async def run():
+        sent, first = [], asyncio.Event()
+        calls = 0
+
+        async def receive():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"type": "http.request", "body": body, "more_body": False}
+            await first.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message["type"] == "http.response.body" and message.get("body"):
+                first.set()
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": STREAM, "raw_path": STREAM.encode(), "query_string": b"",
+                 "root_path": "", "client": ("test", 1), "server": ("test", 80),
+                 "headers": [(b"content-type", b"application/json"),
+                             (b"content-length", str(len(body)).encode()),
+                             (b"x-service-token", TOKEN["X-Service-Token"].encode())]}
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        return sent
+
+    sent = asyncio.run(run())
+    assert finished.wait(5) and seen["cancelled"] is True
+    bodies = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    assert b'"done"' not in bodies
+
+
+def test_message_route_is_unchanged(monkeypatch):
+    got = {}
+
+    def fake(*args, **kwargs):
+        got["args"], got["kwargs"] = args, kwargs
+        return {"response": "ok", "blocks": []}
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    res = TestClient(app).post("/agent/message", headers=TOKEN,
+                               json={"user_id": "u1", "message": "hi"})
+    assert res.json() == {"response": "ok", "blocks": []}
+    # No on_step, no cancel; focus_id (chat focus) is the only keyword.
+    assert got["kwargs"] == {"focus_id": None} and len(got["args"]) == 4

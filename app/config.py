@@ -112,6 +112,12 @@ PREVIEW_SOURCE: str = os.getenv("PREVIEW_SOURCE", "measured").strip().lower()
 MEASURE_MODEL: str = os.getenv("MEASURE_MODEL", "gemini-pro-latest")
 # Estimated USD of the one vision call that measures a room (cost ledger).
 MEASURE_COST: float = float(os.getenv("MEASURE_COST", "0.01"))
+# HTTP timeout in seconds for one measuring call, so a hung call does not hold a worker.
+MEASURE_TIMEOUT_S: float = float(os.getenv("MEASURE_TIMEOUT_S", "40"))
+# Daily caps on paid measurements started ahead of a preview (counted in-process, reset at
+# UTC midnight). A prefetch no preview uses is not in the generations caps, so these bound it.
+MEASURE_PREFETCH_PER_USER_DAY: int = int(os.getenv("MEASURE_PREFETCH_PER_USER_DAY", "20"))
+MEASURE_PREFETCH_SITE_DAY: int = int(os.getenv("MEASURE_PREFETCH_SITE_DAY", "2000"))
 # Measured source: also blend the pasted art with a Gemini image call (guarded; costs one
 # image call). Off by default, the relight was unreliable.
 MEASURED_RELIGHT: bool = os.getenv("MEASURED_RELIGHT", "false").strip().lower() in ("1", "true", "yes", "on")

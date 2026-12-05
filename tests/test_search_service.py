@@ -102,3 +102,25 @@ def test_similar_artworks_lets_a_down_backend_propagate(monkeypatch):
     monkeypatch.setattr(search_service, "products_by_ids", down)
     with pytest.raises(search_service.BackendUnavailable):
         search_service.similar_artworks("c1")
+
+
+def test_catalogue_size_is_cached_for_a_minute(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import search_service as ss
+    queries = []
+
+    class DB:
+        def execute(self, *a, **k):
+            queries.append(1)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: {"n": 7}))
+
+        def close(self):
+            pass
+
+    now = [1000.0]
+    monkeypatch.setattr(ss, "SessionLocal", DB)
+    monkeypatch.setattr(ss.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ss, "_catalogue_cache", None)
+    assert ss.catalogue_size() == 7 and ss.catalogue_size() == 7 and len(queries) == 1
+    now[0] += 61
+    assert ss.catalogue_size() == 7 and len(queries) == 2
