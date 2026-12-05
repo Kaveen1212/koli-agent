@@ -33,8 +33,9 @@ def _preview(**extra):
 
 def test_system_prompt_is_pinned():
     # With CHAT_BLOCKS_ENABLED off the model must get exactly today's prompt.
+    # Re-pinned for the "leave placement at its default" line (measure prefetch reuse).
     digest = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()
-    assert digest == "c299bfc9f4b70ca899fa9e69ba43d14a3762527593b996238c1f8c0cb7aafd3c"
+    assert digest == "f8d956a92324494053385f6fbc79956b5685655a2c3e95a9286fe5ec0a9e41cd"
 
 
 # ── room_block ──────────────────────────────────────────────────────────────

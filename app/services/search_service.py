@@ -8,6 +8,9 @@ Previously this JOINed Prisma's "Product" table directly, which coupled the two
 services through the database schema and would silently break on any backend
 migration.
 """
+import threading
+import time
+
 from sqlalchemy import text
 
 from app.database import SessionLocal
@@ -42,6 +45,33 @@ def _nearest_ids(query_vector: list[float], limit: int) -> list[str]:
         return [row["artwork_id"] for row in rows.mappings().all()]
     finally:
         db.close()
+
+
+_CATALOGUE_TTL_S = 60.0
+_catalogue_cache: tuple[float, int] | None = None  # (monotonic time, count)
+_catalogue_lock = threading.Lock()
+
+
+def catalogue_size() -> int:
+    """How many works the search can find (unsold rows in the vector index).
+    Cached for 60 s: it only labels a progress step, so it need not be exact.
+    """
+    global _catalogue_cache
+    with _catalogue_lock:
+        cached = _catalogue_cache
+    if cached is not None and time.monotonic() - cached[0] < _CATALOGUE_TTL_S:
+        return cached[1]
+    db = SessionLocal()
+    try:
+        row = db.execute(
+            text("SELECT count(*) AS n FROM artwork_embeddings WHERE sold_at IS NULL")
+        ).mappings().first()
+        n = int(row["n"]) if row else 0
+    finally:
+        db.close()
+    with _catalogue_lock:
+        _catalogue_cache = (time.monotonic(), n)
+    return n
 
 
 def search_artworks(query: str, category: str = "",

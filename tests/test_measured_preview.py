@@ -638,3 +638,399 @@ def test_side_edge_only_on_the_near_side():
     assert box is not None
     assert box[0] >= min(quad[1][0], quad[2][0]) - 1      # nothing left of the right edge
     assert box[2] > max(quad[1][0], quad[2][0])           # something right of it
+
+
+# ── snapping traced lines onto real edges ──
+
+import math  # noqa: E402
+import random  # noqa: E402
+import time  # noqa: E402
+from PIL import ImageDraw  # noqa: E402
+
+SW, SH = 1200, 900
+
+
+def _edge_room(edge_y=450, veins=True):
+    """Dark above edge_y, light below, plus noisy diagonal veins of both polarities."""
+    im = Image.new("L", (SW, SH), 70)
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, edge_y, SW, SH], fill=190)
+    if veins:
+        rnd = random.Random(7)
+        for _ in range(40):
+            x, y = rnd.randint(0, SW), rnd.randint(0, SH)
+            ln = rnd.randint(150, 400)
+            c = rnd.choice([20, 240])
+            d.line([(x, y), (x + ln, y + ln * rnd.uniform(0.5, 1.5))], fill=c, width=3)
+    return mp.luminance(im.convert("RGB"))
+
+
+def _y_at(line, x):
+    (x1, y1), (x2, y2) = line
+    return y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+
+
+def _angle(line):
+    (x1, y1), (x2, y2) = line
+    return math.degrees(math.atan2(y2 - y1, x2 - x1))
+
+
+def test_snap_finds_true_edge_among_veins():
+    lum = _edge_room()
+    got = mp.snap_line(lum, (100, 450 + 9), (1100, 450 + 9))
+    assert got is not None
+    assert abs(_y_at(got, 600) - 450) <= 1
+    assert abs(_angle(got)) <= 0.25
+
+
+def test_snap_corrects_a_line_traced_two_degrees_off():
+    lum = _edge_room()
+    dy = 1000 * math.tan(math.radians(2)) / 2
+    got = mp.snap_line(lum, (100, 450 - dy), (1100, 450 + dy))
+    assert got is not None
+    assert abs(_angle(got)) <= 0.25
+    assert abs(_y_at(got, 600) - 450) <= 1
+
+
+def test_snap_flat_image_is_none():
+    lum = mp.luminance(Image.new("RGB", (SW, SH), (128, 128, 128)))
+    assert mp.snap_line(lum, (100, 450), (1100, 450)) is None
+
+
+def test_snap_is_fast():
+    big = Image.new("RGB", (1600, 1200), (60, 60, 60))
+    ImageDraw.Draw(big).rectangle([0, 600, 1600, 1200], fill=200)
+    lum = mp.luminance(big)
+    t = time.perf_counter()
+    mp.snap_line(lum, (100, 610), (1500, 590))
+    assert time.perf_counter() - t < 1.5  # generous: slow CI must not flake
+
+
+def test_snap_lines_drops_failures_and_uses_0_1000_coordinates():
+    lum = _edge_room(veins=False)
+    kept = mp.snap_lines(lum, [((100, 520), (900, 520)),   # 450/900*1000 = 500: near the edge
+                               ((100, 50), (900, 50))])    # flat wall region: no edge
+    assert len(kept) == 1
+    assert abs(kept[0][0][1] - 500) < 2
+
+
+def test_measure_wall_snaps_lines_and_one_good_line_is_frontal(monkeypatch):
+    buf = io.BytesIO()
+    im = Image.new("RGB", (W, H), (70, 70, 70))
+    ImageDraw.Draw(im).rectangle([0, 400, W, H], fill=(190, 190, 190))
+    im.save(buf, "JPEG", quality=95)
+    lines = [{"label": "a", "a": [100, 520], "b": [900, 520]},      # near the edge at y=500
+             {"label": "b", "a": [100, 100], "b": [900, 100]}]      # nothing there
+    monkeypatch.setattr(mp.image_service, "client",
+                        FakeClient(json.dumps(good(horizontal_lines=lines))))
+    m = mp.measure_wall(buf.getvalue(), "x")
+    assert len(m["horizontal_lines"]) == 1
+    assert abs(m["horizontal_lines"][0][0][1] - 500) < 3
+    quad, side = mp.wall_quad(m, 60, 80, (W, H))
+    assert side is None  # one line: frontal
+
+
+def test_implausible_perspective_is_capped(monkeypatch):
+    lines = [((0, 300), (1000, 380)), ((0, 600), (1000, 560))]
+    m = dict(M, horizontal_lines=lines)
+    assert mp._perspective_quad(m, 60, 80, W, H, 26) is not None
+    monkeypatch.setattr(mp, "MAX_EDGE_RATIO", 1.0001)
+    assert mp._perspective_quad(m, 60, 80, W, H, 26) is None
+    assert mp.wall_quad(m, 60, 80, (W, H))[1] is None
+
+
+# ── measuring ahead ──
+
+@pytest.fixture
+def clean_prefetch():
+    mp._cache.clear()
+    mp._inflight.clear()
+    yield
+    mp._inflight.clear()
+
+
+def _slow_client(monkeypatch, gate=None):
+    fake = FakeClient(json.dumps(good()))
+    orig = fake.generate_content
+
+    def gen(**kw):
+        if gate is not None:
+            gate.wait(5)
+        return orig(**kw)
+
+    fake.generate_content = gen
+    monkeypatch.setattr(mp.image_service, "client", fake)
+    return fake
+
+
+def _wait_idle():
+    for _ in range(200):
+        if not mp._inflight:
+            return
+        time.sleep(0.02)
+
+
+def test_prefetch_then_render_is_one_model_call(src, monkeypatch, clean_prefetch):
+    s, fb = src
+    fake = _slow_client(monkeypatch)
+    assert mp.prefetch_measurement("https://r/room.jpg") == "started"
+    _wait_idle()
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+                   width_cm=45, height_cm=60)
+    assert out.image != b"fallback" and len(fake.calls) == 1
+    assert mp.prefetch_measurement("https://r/room.jpg") == "cached"
+
+
+def test_render_waits_for_a_running_prefetch(src, monkeypatch, clean_prefetch):
+    import threading
+    s, fb = src
+    gate = threading.Event()
+    fake = _slow_client(monkeypatch, gate)
+    assert mp.prefetch_measurement("https://r/room.jpg") == "started"
+    assert mp.prefetch_measurement("https://r/room.jpg") == "inflight"
+    threading.Timer(0.3, gate.set).start()
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+                   width_cm=45, height_cm=60)
+    assert out.image != b"fallback" and len(fake.calls) == 1
+    assert out.cost >= mp.MEASURE_COST  # the measurement belongs to this preview
+
+
+def test_failed_prefetch_is_not_paid_twice(src, monkeypatch, clean_prefetch):
+    s, fb = src
+    monkeypatch.setattr(mp, "MEASURE_COST", 0.01)
+    monkeypatch.setattr(mp, "COST_PER_GENERATION", 0.039)
+    fake = FakeClient(exc=RuntimeError("boom"))
+    monkeypatch.setattr(mp.image_service, "client", fake)
+    mp.prefetch_measurement("https://r/room.jpg")
+    _wait_idle()
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+                   width_cm=45, height_cm=60)
+    assert out.image == b"fallback" and len(fake.calls) == 1  # no second measuring call
+    assert out.cost == pytest.approx(0.049)  # the failed prefetch is charged to this preview
+    s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+             width_cm=45, height_cm=60)
+    assert len(fake.calls) == 2  # a later preview may try again
+
+
+def test_running_prefetch_found_by_the_wait_is_rechecked_in_the_cache(src, monkeypatch,
+                                                                     clean_prefetch):
+    """The prefetch finished between render's cache lookup and its in-flight lookup."""
+    s, fb = src
+    calls = _measure_returns(monkeypatch, M)
+    key = mp._measure_key("https://r/room.jpg", mp.DEFAULT_HINT)
+    real_get, misses = mp._cache.get, []
+
+    def get_once_missing(k):
+        if k == key and not misses:
+            misses.append(k)
+            mp._MeasureCache.put(mp._cache, key, mp._Measured(M, 0.01))  # job lands now
+            return None
+        return real_get(k)
+    monkeypatch.setattr(mp._cache, "get", get_once_missing)
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+                   width_cm=45, height_cm=60)
+    assert out.image != b"fallback" and calls == [] and misses
+    assert out.cost == pytest.approx(0.01)
+
+
+def test_prefetch_wait_timeout_falls_back_without_measuring(src, monkeypatch, clean_prefetch):
+    import threading
+    s, fb = src
+    gate = threading.Event()
+    fake = _slow_client(monkeypatch, gate)
+    monkeypatch.setattr(mp, "PREFETCH_WAIT_S", 0.05)
+    mp.prefetch_measurement("https://r/room.jpg")
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", mp.DEFAULT_HINT,
+                   width_cm=45, height_cm=60)
+    gate.set()
+    _wait_idle()
+    assert out.image == b"fallback" and len(fake.calls) == 1
+
+
+def test_capped_prefetch_makes_no_paid_call(monkeypatch, clean_prefetch):
+    from app.services.visualization_service import RateLimitExceeded
+    fake = _slow_client(monkeypatch)
+
+    def capped():
+        raise RateLimitExceeded("cap")
+    assert mp.prefetch_measurement("https://r/room.jpg", allow=capped) == "started"
+    _wait_idle()
+    assert fake.calls == []
+    assert mp._cache.get(mp._measure_key("https://r/room.jpg", mp.DEFAULT_HINT)) is None
+
+
+def test_prefetch_cost_is_charged_once(src, monkeypatch, clean_prefetch):
+    s, fb = src
+    monkeypatch.setattr(mp, "MEASURE_COST", 0.01)
+    fake = _slow_client(monkeypatch)
+    mp.prefetch_measurement("https://r/room.jpg", allow=lambda: 0)
+    _wait_idle()
+    costs = [s.render("https://r/room.jpg", "https://r/art.jpg", hint,
+                      width_cm=45, height_cm=60).cost
+             for hint in (mp.DEFAULT_HINT, "above the sofa", mp.DEFAULT_HINT)]
+    assert costs == [pytest.approx(0.01), 0, 0] and len(fake.calls) == 1
+
+
+def test_unused_prefetch_is_counted_when_evicted(monkeypatch):
+    seen = []
+    monkeypatch.setattr(mp, "record_measure_prefetch", lambda o, usd=0.0: seen.append((o, usd)))
+    cache = mp._MeasureCache(size=1)
+    cache.put("a", mp._Measured(M, 0.01))
+    cache.put("b", mp._Measured(M, 0.0))
+    used = mp._Measured(M, 0.01)
+    cache.put("c", used)
+    used.claim()
+    cache.put("d", mp._Measured(M, 0.0))
+    assert seen == [("unused", 0.01), ("claimed", 0.0)]
+
+
+@pytest.mark.parametrize("hint,generic", [
+    (mp.DEFAULT_HINT, True), ("", True), ("centred above the bed", True),
+    ("Over my SOFA", True), ("on the wall above the fireplace", True), ("middle", True),
+    ("left of the window", False), ("by the door", False), ("above the bed and desk", False),
+    ("above the sofa, to the right", False), ("over a sofa", True), ("above an armchair", False),
+    ("над диваном", False), ("über dem Sofa", False), ("ベッドの上", False),
+])
+def test_generic_hint(hint, generic):
+    assert mp.is_generic_hint(hint) is generic
+
+
+def test_generic_hint_reuses_the_prefetch(src, monkeypatch, clean_prefetch):
+    s, fb = src
+    fake = _slow_client(monkeypatch)
+    mp.prefetch_measurement("https://r/room.jpg")
+    _wait_idle()
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", "centered above the sofa",
+                   width_cm=45, height_cm=60)
+    assert out.image != b"fallback" and len(fake.calls) == 1
+
+
+def test_generic_hint_waits_for_a_running_default_prefetch(src, monkeypatch, clean_prefetch):
+    import threading
+    s, fb = src
+    gate = threading.Event()
+    fake = _slow_client(monkeypatch, gate)
+    mp.prefetch_measurement("https://r/room.jpg")
+    threading.Timer(0.3, gate.set).start()
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", "over the bed",
+                   width_cm=45, height_cm=60)
+    assert out.image != b"fallback" and len(fake.calls) == 1
+
+
+def test_specific_hint_measures_fresh(src, monkeypatch, clean_prefetch):
+    s, fb = src
+    fake = _slow_client(monkeypatch)
+    mp.prefetch_measurement("https://r/room.jpg")
+    _wait_idle()
+    s.render("https://r/room.jpg", "https://r/art.jpg", "left of the window",
+             width_cm=45, height_cm=60)
+    assert len(fake.calls) == 2
+    assert json.dumps("left of the window") in fake.calls[1]["contents"][1]
+
+
+def test_measure_call_has_the_timeout(monkeypatch):
+    fake = FakeClient(json.dumps(good()))
+    monkeypatch.setattr(mp.image_service, "client", fake)
+    monkeypatch.setattr(mp, "MEASURE_TIMEOUT_S", 12.5)
+    monkeypatch.setattr(mp, "_clock", lambda: 100.0)
+    mp.measure_wall(_jpeg(), "x")
+    assert fake.calls[0]["config"].http_options.timeout == 12500
+    from app import config
+    assert mp.PREFETCH_WAIT_S == config.MEASURE_TIMEOUT_S + 5
+
+
+class _Overloaded:
+    """A client that answers 503 a number of times, then good JSON; time moves per call."""
+
+    def __init__(self, fails, clock, call_s):
+        self.calls, self.fails, self.clock, self.call_s = [], fails, clock, call_s
+        self.models = self
+
+    def generate_content(self, **kw):
+        from google.genai import errors
+        self.calls.append(kw["config"].http_options.timeout)
+        self.clock[0] += self.call_s
+        if len(self.calls) <= self.fails:
+            raise errors.ServerError(503, {"error": {"message": "overloaded"}})
+        return SimpleNamespace(text=json.dumps(good()))
+
+
+def _deadline_setup(monkeypatch, fails, call_s):
+    clock = [0.0]
+    fake = _Overloaded(fails, clock, call_s)
+    monkeypatch.setattr(mp.image_service, "client", fake)
+    monkeypatch.setattr(mp, "MEASURE_TIMEOUT_S", 40.0)
+    monkeypatch.setattr(mp, "_clock", lambda: clock[0])
+    monkeypatch.setattr(mp, "_sleep", lambda d: clock.__setitem__(0, clock[0] + d))
+    return fake, clock
+
+
+def test_measure_retries_within_one_deadline(monkeypatch):
+    fake, clock = _deadline_setup(monkeypatch, fails=2, call_s=1.0)
+    assert mp.measure_wall(_jpeg(), "x") is not None
+    # each attempt gets the time left: 40; 40-1-2=37; 37-1-4=32
+    assert fake.calls == [40000, 37000, 32000]
+
+
+def test_measure_stops_retrying_when_the_deadline_is_near(monkeypatch):
+    fake, clock = _deadline_setup(monkeypatch, fails=9, call_s=12.0)
+    assert mp.measure_wall(_jpeg(), "x") is None
+    # 12 s per call: timeouts 40 s, 26 s (after a 2 s back-off), 10 s (after 4 s); then an
+    # 8 s back-off would leave no time, so it stops instead of a fourth attempt
+    assert fake.calls == [40000, 26000, 10000]
+
+
+def test_prefetch_never_raises(monkeypatch, clean_prefetch):
+    monkeypatch.setattr(mp, "_measure_key", lambda *a: 1 / 0)
+    assert mp.prefetch_measurement("https://r/room.jpg") == "error"
+
+
+# ── sub-step hook ──
+
+def test_on_step_sees_steps_in_order(src, monkeypatch):
+    s, fb = src
+    _measure_returns(monkeypatch, M)
+    steps = []
+    s.render("https://r/room.jpg", "https://r/art.jpg", "x", width_cm=45, height_cm=60,
+             on_step=lambda n, d: steps.append((n, d)))
+    assert steps == [("measuring", ""), ("placing", "45 × 60 cm"), ("lighting", "")]
+    monkeypatch.setattr(mp, "MEASURED_RELIGHT", True)
+    monkeypatch.setattr(mp, "relight", lambda placed, rect: None)
+    steps.clear()
+    s.render("https://r/room.jpg", "https://r/art.jpg", "x", width_cm=45.5, height_cm=60,
+             on_step=lambda n, d: steps.append((n, d)))
+    assert [n for n, _ in steps] == ["measuring", "placing", "lighting", "painting"]
+    assert steps[1][1] == "45.5 × 60 cm"
+
+
+def test_on_step_painting_on_fallback_and_broken_callback_ignored(src, monkeypatch):
+    s, fb = src
+    _measure_returns(monkeypatch, M)
+    steps = []
+    s.render("https://r/room.jpg", "https://r/art.jpg", "x", gen_type="decor",
+             on_step=lambda n, d: steps.append(n))
+    assert steps == ["painting"] and "on_step" not in fb.calls[0]
+
+    def boom(n, d):
+        raise RuntimeError("x")
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", "x", width_cm=45, height_cm=60,
+                   on_step=boom)
+    assert out.image != b"fallback"
+
+
+def test_render_passes_on_step_only_when_given(monkeypatch):
+    from app.services import visualization_service as vs
+    seen = []
+
+    class Src:
+        name = "fake"
+
+        def render(self, room, art, placement, **kw):
+            seen.append(kw)
+            return Image.new("RGB", (50, 50)).tobytes()
+
+    monkeypatch.setattr(vs, "apply_watermark", lambda b: b)
+    vs._render("r", "a", "p", Src(), width_cm=1, height_cm=1)
+    cb = lambda n, d: None  # noqa: E731
+    vs._render("r", "a", "p", Src(), width_cm=1, height_cm=1, on_step=cb)
+    assert "on_step" not in seen[0] and seen[1]["on_step"] is cb

@@ -6,14 +6,15 @@ identical regardless of entry point.
 """
 import logging
 import uuid
-from datetime import datetime, timezone
+import threading
+from datetime import date, datetime, timezone
 from typing import Protocol
 from sqlalchemy import text
 from app.database import SessionLocal
-from app.observability import record_quota_rejection
+from app.observability import record_quota_rejection, user_key
 from app.config import (
     MAX_GENERATIONS_PER_DAY, MAX_GLOBAL_GENERATIONS_PER_DAY, COST_PER_GENERATION,
-    PREVIEW_SOURCE,
+    PREVIEW_SOURCE, MEASURE_PREFETCH_PER_USER_DAY, MEASURE_PREFETCH_SITE_DAY,
 )
 from app.services.image_service import generate_wall_visualization
 from app.services.measured_preview import MeasuredPreview
@@ -44,20 +45,61 @@ def count_today(user_id: str | None = None) -> int:
         db.close()
 
 
-def check_daily_limits(user_id: str) -> int:
+def check_daily_limits(user_id: str, *, record: bool = True) -> int:
     """Raise RateLimitExceeded if this user, or the whole site, is at today's cap.
     Returns the user's generations today (0 when the per-user cap is off).
+    record=False skips the quota-rejection metric (the measure prefetch counts its own).
     """
     used = count_today(user_id) if MAX_GENERATIONS_PER_DAY else 0
     if MAX_GENERATIONS_PER_DAY and used >= MAX_GENERATIONS_PER_DAY:
-        record_quota_rejection("user")
+        if record:
+            record_quota_rejection("user")
         raise RateLimitExceeded(
             f"Daily visualization limit of {MAX_GENERATIONS_PER_DAY} reached.")
     if MAX_GLOBAL_GENERATIONS_PER_DAY and count_today() >= MAX_GLOBAL_GENERATIONS_PER_DAY:
-        record_quota_rejection("global")
+        if record:
+            record_quota_rejection("global")
         raise RateLimitExceeded(
             "Visualizations are unavailable for the rest of today. Please try again tomorrow.")
     return used
+
+
+class _DailyCounter:
+    """In-process count of paid measure prefetches today, per user (hashed key) and
+    site-wide. Thread-safe; only today's counts are kept, so memory is bounded by one day's
+    users. Per process: the backend's chat quota is the hard bound.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._day: date | None = None
+        self._users: dict[str, int] = {}
+        self._site = 0
+
+    def take(self, user_id: str, per_user: int, site: int, today: date | None = None) -> None:
+        """Count one paid prefetch, or raise RateLimitExceeded (nothing counted) when the
+        user or the site is already at its limit (a limit of 0 or less is off)."""
+        today = today or datetime.now(timezone.utc).date()
+        key = user_key(user_id)
+        with self._lock:
+            if self._day != today:  # a new UTC day: drop yesterday's counts
+                self._day, self._users, self._site = today, {}, 0
+            n = self._users.get(key, 0)
+            if (per_user > 0 and n >= per_user) or (site > 0 and self._site >= site):
+                raise RateLimitExceeded("Daily measure prefetch limit reached.")
+            self._users[key] = n + 1
+            self._site += 1
+
+
+_prefetch_counter = _DailyCounter()
+
+
+def allow_measure_prefetch(user_id: str) -> None:
+    """The gate a measure prefetch passes before its paid call: today's generation caps
+    (no rejection metric), then the in-process prefetch counter. Raises RateLimitExceeded.
+    """
+    check_daily_limits(user_id, record=False)
+    _prefetch_counter.take(user_id, MEASURE_PREFETCH_PER_USER_DAY, MEASURE_PREFETCH_SITE_DAY)
 
 
 class PreviewSource(Protocol):
@@ -110,7 +152,7 @@ def preview_source() -> PreviewSource:
 def _render(room_url: str, artwork_url: str, placement: str,
             source: PreviewSource | None = None, *, width_cm: float | None = None,
             height_cm: float | None = None, framing: str | None = None,
-            gen_type: str = "wall") -> "bytes | Rendered":
+            gen_type: str = "wall", on_step=None) -> "bytes | Rendered":
     """Render the composite with `source` (default: the configured one) and apply
     the Artnuss watermark. Size and framing reach the source only when known.
     Returns bytes for a source that returned bytes, a Rendered for one that returned that.
@@ -120,6 +162,8 @@ def _render(room_url: str, artwork_url: str, placement: str,
                               ("framing", framing)) if v is not None}
     if gen_type != "wall":
         size["gen_type"] = gen_type
+    if on_step is not None:  # only then, so sources without the keyword keep working
+        size["on_step"] = on_step
     out = source.render(room_url, artwork_url, placement, **size)
     if isinstance(out, Rendered):
         return Rendered(apply_watermark(out.image), out.source, out.cost)
@@ -128,7 +172,8 @@ def _render(room_url: str, artwork_url: str, placement: str,
 
 def visualize_now(user_id: str, room_url: str, artwork_url: str,
                   placement: str, gen_type: str = "wall", *, width_cm: float | None = None,
-                  height_cm: float | None = None, framing: str | None = None) -> dict:
+                  height_cm: float | None = None, framing: str | None = None,
+                  on_step=None) -> dict:
     """Synchronous path (used by the agent tool). Enforces the daily limits,
     renders, stores, records the generation, and returns the preview URL.
     """
@@ -150,8 +195,9 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
         db.commit()
 
         source = preview_source()
+        extra = {"on_step": on_step} if on_step is not None else {}
         rendered = _render(room_url, artwork_url, placement, source, width_cm=width_cm,
-                           height_cm=height_cm, framing=framing, gen_type=gen_type)
+                           height_cm=height_cm, framing=framing, gen_type=gen_type, **extra)
         if not isinstance(rendered, Rendered):  # legacy: bytes from the configured source
             rendered = Rendered(rendered, source.name, COST_PER_GENERATION)
         _, preview_url = save_image(rendered.image, prefix="generations",
