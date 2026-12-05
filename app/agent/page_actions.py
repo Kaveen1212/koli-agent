@@ -315,7 +315,8 @@ def shape_action_reply(text: str, total: int | None, cards: int) -> str:
 
 
 PAGE_ACTIONS_RULES = """## THE SHOP GRID
-- To filter, sort or browse the shop ("only paintings", "under $500", "show me all the prints", "cheapest first"), call filter_shop. Prefer it for a category or price ask when a note says the shopper is on the shop page.
+- To filter, sort or narrow the shop grid ("only paintings", "under $500", "cheapest first"), call filter_shop, but only when a note says the shopper is on the shop page, or when they ask to see or filter the shop itself ("show me all the prints in the shop", "filter the shop").
+- Anywhere else, "show me ..." and browse asks ("show me ink drawings and sketches") get cards: use search_art or filter_by_category, not filter_shop.
 - filter_shop changes only what you pass. Pass start_over=true to drop the shopper's other filters.
 - Call filter_shop once per turn, with every change in that one call.
 - For moods, colours, styles or rooms, use search_art: the shop's search only matches words.

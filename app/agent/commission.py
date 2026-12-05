@@ -175,8 +175,11 @@ COMMISSION_PROMPT = """## COMMISSION BRIEFS
 Use draft_commission when the customer wants a catalogue work changed by its artist:
 "I love this, but bigger and bluer?", "could the artist paint this smaller?", "can I get one
 like this in warmer tones?", "could the artist make one for me?".
-- artwork_id: the id of the work they mean, from a tool result, a [Shown as cards: ...] note
-  or the work they are viewing. If you do not know which work they mean, ask one short
+- artwork_id: the id of the work they mean. When the shopper is viewing a work (the turn's
+  [Viewing: ...] note) and says "this", "like this" or names no other work, use the viewed
+  work, even if other works were shown as cards earlier. Use another work (from a tool
+  result or a [Shown as cards: ...] note) only when the shopper names or clearly points to
+  it, such as "the second one". If you do not know which work they mean, ask one short
   question instead of calling the tool.
 - size: "bigger", "smaller" or "same". width_cm: only when they gave a width in centimetres.
 - colour: one of warmer, cooler, bluer, greener, brighter, softer, darker, lighter; leave it

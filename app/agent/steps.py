@@ -72,6 +72,18 @@ class TurnCancelled(Exception):
     """The caller went away: stop before the next paid call and save nothing."""
 
 
+class _QuietCancel(logging.Filter):
+    """LangChain logs every callback exception as a warning before it re-raises (it does so
+    even with raise_error). A Stop is not an error, so drop only that one record; every
+    other callback error is still logged."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (isinstance(args, tuple) and args and args[-1] == repr(TurnCancelled()))
+
+
+logging.getLogger("langchain_core.callbacks.manager").addFilter(_QuietCancel())
+
+
 def _clip(text, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"

@@ -24,8 +24,10 @@ def filter_shop(config: RunnableConfig, category: str = "", medium: str = "",
                 search: str = "", price_min: float = 0, price_max: float = 0,
                 sort: str = "", start_over: bool = False) -> dict:
     """Filter, narrow, sort or browse the shop page (the grid of works the customer has open).
-    Use when the customer asks the shop to show a kind of work or a price range:
-    "only paintings", "under $500", "show me all the prints", "cheapest first".
+    Use it when a note says the customer is on the shop page, or when they ask to see or
+    filter the shop itself: "only paintings", "under $500", "cheapest first".
+    Do not use it elsewhere for browse or "show me ..." asks (such as "show me ink drawings"):
+    answer those with cards from search_art or filter_by_category.
     Do not use it for moods, colours, styles or rooms: use search_art for those.
 
     Only what you pass changes; the customer's other filters stay. Leave an argument
