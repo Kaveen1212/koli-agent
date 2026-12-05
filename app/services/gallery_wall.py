@@ -99,16 +99,16 @@ class MeasuredGroup:
             raise GroupUnavailable("fetch_failed") from None
 
         mp._step(on_step, "measuring")
-        # TODO(measure-speed rebase): pass data=room_bytes so a re-uploaded photo hits the
-        # alias cache (measure-speed adds that keyword to _reuse).
-        entry, how = mp.MeasuredPreview._reuse(room_url, mp.DEFAULT_HINT)
+        # With the photo's bytes, a re-uploaded photo hits measure-speed's alias cache.
+        entry, how = mp.MeasuredPreview._reuse(room_url, mp.DEFAULT_HINT, data=room_bytes)
         if how == "timeout":  # a prefetch is still paying for it; never pay twice
             raise GroupUnavailable("measure_timeout")
         if entry is None:
             entry = mp._Measured(mp.measure_wall(mp._jpeg(room), mp.DEFAULT_HINT))
-            cost = mp.MEASURE_COST
+            cost = mp._measure_cost()
             if entry.m is not None:
                 mp._cache.put(mp._measure_key(room_url, mp.DEFAULT_HINT), entry)
+                mp._alias(room_bytes, room_url, mp.DEFAULT_HINT)
         else:
             cost = entry.claim()
         m = entry.m

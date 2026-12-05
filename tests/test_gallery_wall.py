@@ -124,12 +124,25 @@ def _layouts(*names, sizes=SIZES):
 @pytest.fixture
 def group(monkeypatch):
     mp._cache.clear()
+    mp._aliases.clear()
     monkeypatch.setattr(mp.image_service, "_fetch", lambda url: IMAGES[url])
+    monkeypatch.setattr(mp.measure_options, "MEASURE_ENSEMBLE", 1)  # cost: one call
     calls = []
     monkeypatch.setattr(mp, "measure_wall", lambda jpeg, hint: calls.append(hint) or M)
     monkeypatch.setattr(wall_config, "CHAT_TRUE_SIZE_ENABLED", True)
     yield MeasuredGroup(), calls
     mp._cache.clear()
+    mp._aliases.clear()
+
+
+def test_a_reuploaded_photo_reuses_the_measurement(group, monkeypatch):
+    source, calls = group
+    twin = "https://r/room-again.jpg"
+    monkeypatch.setattr(mp.image_service, "_fetch", lambda url: {**IMAGES, twin: IMAGES[ROOM]}[url])
+    first = source.render_group(ROOM, WORKS, _layouts("row"))
+    again = source.render_group(twin, WORKS, _layouts("row"))
+    assert calls == [mp.DEFAULT_HINT]  # the same bytes at a new URL: measured once
+    assert first[0][1].cost == mp.MEASURE_COST and again[0][1].cost == 0.0
 
 
 def test_render_group_two_layouts(group):

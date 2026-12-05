@@ -176,6 +176,10 @@ def run_after(turn: Turn) -> None:
         if not ok:
             logger.warning("turn part %s failed", _part_name(module))
             _restore(turn, snap)
+    # A colour block only heads a card list, and a later part (compare, gallery wall,
+    # commission) may have cleared the cards: then drop the block and its history note.
+    if not turn.products and turn.blocks.pop("colour", None) is not None:
+        turn.notes[:] = [n for n in turn.notes if not str(n).startswith("[Shown as colour match")]
 
 
 def prompt_sections() -> list[str]:

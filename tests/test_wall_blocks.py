@@ -230,8 +230,10 @@ def test_prompt_gets_the_section_only_with_both_flags(monkeypatch):
 def test_reloading_tools_with_the_flag_adds_the_tool(monkeypatch):
     import app.agent.tools as tools_pkg
     from app.agent.tools import _extra
+    from app.agent.tools import gallery as gallery_tool
     try:
         monkeypatch.setattr(wall_config, "CHAT_GALLERY_WALL_ENABLED", True)
+        monkeypatch.setattr(gallery_tool, "CHAT_BLOCKS_ENABLED", True)   # a block feature
         _extra._discover.cache_clear()
         reloaded = importlib.reload(tools_pkg)
         assert "hang_gallery_wall" in [t.name for t in reloaded.TOOLS]

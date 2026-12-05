@@ -162,4 +162,6 @@ def _hang(room_image_url, artwork_ids, config, layout, steps: ToolSteps) -> dict
 
 
 def tools() -> list:
-    return [hang_gallery_wall] if wall_config.CHAT_GALLERY_WALL_ENABLED else []
+    # Like every block feature, the gallery wall also needs CHAT_BLOCKS_ENABLED: without it
+    # the model would get a paid tool with no prompt rules and no card to show.
+    return [hang_gallery_wall] if (CHAT_BLOCKS_ENABLED and wall_config.CHAT_GALLERY_WALL_ENABLED) else []

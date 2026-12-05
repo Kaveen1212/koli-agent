@@ -294,19 +294,18 @@ def test_parts_run_in_order_hint_then_name_order():
     assert turn_parts._in_order([late, b, early, a]) == (early, a, b, late)
 
 
-def test_every_shipped_part_module_has_a_hook():
-    # Track parts (filter-shop: page_action) each define at least one hook.
-    for module in turn_parts._discover():
-        assert any(hasattr(module, h) for h in ("before", "after", "prompt_section")), module
-def test_no_part_modules_ship_with_the_scaffold():
-    # Feature tracks add part modules; every one of them must import.
+def test_every_shipped_part_module_imports_and_has_a_hook():
+    # Feature tracks add part modules; every one of them must import and define a hook.
     names = {i.name for i in pkgutil.iter_modules(turn_parts.__path__)
              if not i.name.startswith("_")}
+    assert names == {"commission", "moments", "page_action", "picks", "wall"}
     assert {turn_parts._part_name(m) for m in turn_parts._discover()} == names
+    for module in turn_parts._discover():
+        assert any(hasattr(module, h) for h in ("before", "after", "prompt_section")), module
+
+
 def test_shipped_part_modules_add_no_prompt_with_their_flags_off():
-    # Part modules ship (wall-true-size: wall); with their flags at the default (off)
-    # they add no prompt section.
-    assert all(not m.__name__.rsplit(".", 1)[-1].startswith("_") for m in turn_parts._discover())
+    # conftest pins every feature flag off: no part adds a prompt section.
     assert turn_parts.prompt_sections() == []
 
 

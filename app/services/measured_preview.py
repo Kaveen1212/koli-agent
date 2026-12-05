@@ -105,8 +105,7 @@ _FURNITURE_ASK = """
 Also return "furniture": the main piece of furniture directly under the art position, or null if none:
  {"name": one of "sofa", "bed", "console", "sideboard", "dresser", "desk", "bench", "fireplace", "table",
   "left_x": x of its left end along its back edge, "right_x": x of its right end along its back edge}"""
-_FURNITURE_NAMES = frozenset({"sofa", "bed", "console", "sideboard", "dresser", "desk",
-                              "bench", "fireplace", "table"})
+_FURNITURE_NAMES = frozenset(measure_options._FURNITURE_NAMES)  # the schema's enum
 _FURNITURE_ALIASES = {"couch": "sofa", "headboard": "bed", "mantel": "fireplace"}
 
 

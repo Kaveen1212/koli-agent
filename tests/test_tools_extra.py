@@ -31,14 +31,13 @@ def with_fake(monkeypatch):
     steps._tool_labels.cache_clear()
 
 
-def test_with_feature_flags_off_tools_are_todays_eight(monkeypatch):
-    # Feature modules ship (filter-shop: shop), but their tools() are empty with flags off.
-    # Flags pinned off here, so a developer .env with them on does not fail this test.
-    from app.agent import page_actions
-    if not page_actions.page_actions_on():   # TOOLS was built at import, from the .env
-        assert [t.name for t in TOOLS] == CORE
+def test_with_feature_flags_off_tools_are_todays_eight():
+    # Every feature module ships (filter-shop, choices-compare, taste-colour, wall-true-size,
+    # commission), but each tools() is empty with its flag off (conftest pins them off).
+    # TOOLS itself was built at import from the .env, so only its core prefix is checked.
+    assert {_extra._name(m) for m in _extra._modules()} == {
+        "commission", "gallery", "picks", "shop", "taste"}
     assert [t.name for t in TOOLS][:len(CORE)] == CORE
-    monkeypatch.setattr(page_actions, "CHAT_PAGE_ACTIONS_ENABLED", False)
     assert _extra.extra_tools(taken=CORE) == []
 
 
