@@ -31,9 +31,15 @@ def with_fake(monkeypatch):
     steps._tool_labels.cache_clear()
 
 
-def test_with_no_extra_modules_tools_are_todays_eight():
-    assert _extra._discover() == ()
-    assert [t.name for t in TOOLS] == CORE
+def test_with_feature_flags_off_tools_are_todays_eight(monkeypatch):
+    # Feature modules ship (filter-shop: shop), but their tools() are empty with flags off.
+    # Flags pinned off here, so a developer .env with them on does not fail this test.
+    from app.agent import page_actions
+    if not page_actions.page_actions_on():   # TOOLS was built at import, from the .env
+        assert [t.name for t in TOOLS] == CORE
+    assert [t.name for t in TOOLS][:len(CORE)] == CORE
+    monkeypatch.setattr(page_actions, "CHAT_PAGE_ACTIONS_ENABLED", False)
+    assert _extra.extra_tools(taken=CORE) == []
 
 
 def test_core_and_private_modules_are_not_feature_modules():

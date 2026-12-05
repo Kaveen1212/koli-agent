@@ -184,7 +184,7 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `analyze_room(room_image_url)` | Wall colour, light, style | Gemini vision (`image_service`) |
 | `visualize_on_wall(room_image_url, artwork_id, placement)` | Artwork composited onto wall photo | `visualization_service.visualize_now` |
 | `stage_decor(surface_image_url, decor_item_id, placement)` | Décor item onto a table/shelf photo | same, `gen_type="decor"` |
-| `filter_shop` | Planned: filter-shop. Filters the shop page (`page_action` block) | |
+| `filter_shop(category, medium, search, price_min, price_max, sort, start_over)` | Patches the shopper's /shop filters (from `page.shop`, via the run config) and counts the result; the turn makes a `page_action` block of it. Only with `CHAT_BLOCKS_ENABLED` and `CHAT_PAGE_ACTIONS_ENABLED` | backend public `GET /v1/products?limit=1` (`count_shop_products`) |
 | `ask_choices` | Planned: choices-compare. Asks the shopper to pick (`choices` block) | |
 | `compare_works` | Planned: choices-compare. Compares two or three works (`compare` block) | |
 | `taste_deck` | Planned: taste-colour. Pairs of works to pick between (`taste_deck` block) | |
@@ -377,6 +377,35 @@ A Stop never refunds quota. A preview already rendering finishes, is billed and 
 the daily cap.
 
 ### filter-shop
+
+The assistant filters the shop grid. Flag `CHAT_PAGE_ACTIONS_ENABLED`
+(`app/agent/page_actions.py`, default off; also needs `CHAT_BLOCKS_ENABLED`).
+
+- Request: `page` is `{product_id}` or `{shop: {...}}`, exactly one (`ShopContext` in
+  `app/routers/agent.py`). `_turn_kwargs` hands `page.shop` to the turn as
+  `context["shop_filters"]` (None values dropped).
+- `turn_parts/page_action.py` `before`: only with the flag on (flag off, /shop turns are
+  unchanged). On /shop and without a focus note, a per-turn note (`shop_page_note`: the
+  filters inside `<shop_filters>…</shop_filters>`, labelled as data, cleaned so they cannot
+  close the tag); a copy of the filters as `configurable["shop_filters"]` for the tool.
+  Accepted risk: search, category and medium in the note come from the /shop URL, so a
+  shared `/shop?q=…` link puts its text in the system note. It is cleaned with
+  `clean_title`, capped (80/60 chars), labelled as data, and tools take identity from the
+  run config, never from the model, so the reach is small.
+- Tool `filter_shop` (`app/agent/tools/shop.py`, self-reporting row "Filtering the shop"):
+  patch semantics over the current filters (`normalize_shop_filters`: canonical
+  categories, cleaned text, prices rounded and capped, `start_over`; min/max passed together
+  are swapped if reversed, one bound that contradicts a kept bound replaces it), then
+  `count_shop_products` (the public list the grid calls). A change updates
+  `configurable["shop_filters"]` in place, so a second call in the turn patches the first
+  call's result. 0 results or the backend down: the result is marked `unchanged` and the
+  shop is not changed.
+- `after`: the latest successful `filter_shop` result becomes the `page_action` block
+  (params re-checked; none if a later call was `unchanged`), the reply loses card-less list
+  items and any works count other than the tool's or the number of cards shown
+  (`shape_action_reply`), history gets `[Shown as shop filter: <summary> (<n> works)]`
+  and the turn log counts `page_action`.
+- `prompt_section`: `PAGE_ACTIONS_RULES`, only with the flag on.
 
 ### choices-compare
 

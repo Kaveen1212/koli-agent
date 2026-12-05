@@ -263,3 +263,25 @@ def to_card(row: dict) -> dict:
         "category": row.get("category") or "",
         "image_url": images[0] if images else "",
     }
+
+
+# filter-shop: the shop's own filter names (Artnuss-frontend catalog.ts productQuery).
+_SHOP_QUERY_NAMES = (("q", "q"), ("category", "category"), ("medium", "medium"),
+                     ("seller_id", "sellerId"), ("min_price", "minPrice"),
+                     ("max_price", "maxPrice"), ("sort", "sort"))
+
+
+def count_shop_products(params: dict) -> int:
+    """How many works the shop grid shows for these filters (snake_case keys, as in a
+    page_action block). Same public `GET /products` list the grid calls, so the count
+    matches what the shopper sees. Raises BackendUnavailable without a usable total."""
+    query: dict[str, Any] = {"limit": 1}
+    for key, name in _SHOP_QUERY_NAMES:
+        value = params.get(key)
+        if value is not None and value != "":
+            query[name] = value
+    body = _get("/products", query)
+    total = body.get("total") if isinstance(body, dict) else None
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        raise BackendUnavailable("Backend returned no product total for /products")
+    return total

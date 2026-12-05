@@ -293,8 +293,10 @@ def test_parts_run_in_order_hint_then_name_order():
     assert turn_parts._in_order([late, b, early, a]) == (early, a, b, late)
 
 
-def test_no_part_modules_ship_with_the_scaffold():
-    assert turn_parts._discover() == ()
+def test_every_shipped_part_module_has_a_hook():
+    # Track parts (filter-shop: page_action) each define at least one hook.
+    for module in turn_parts._discover():
+        assert any(hasattr(module, h) for h in ("before", "after", "prompt_section")), module
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────
@@ -365,7 +367,8 @@ def test_every_context_key_is_a_declared_request_field():
     body = agent_router.AgentRequest.model_construct(
         **{name: MagicMock() for name in agent_router.AgentRequest.model_fields})
     declared = (set(agent_router.AgentRequest.model_fields)
-                | set(agent_router.PageContext.model_fields))
+                | set(agent_router.PageContext.model_fields)
+                | {"shop_filters"})  # filter-shop: page.shop arrives as shop_filters
     ctx = agent_router._turn_kwargs(body).get("context", {})
     assert set(ctx) <= declared - {"user_id", "message", "image_url", "page", "product_id"}
 
