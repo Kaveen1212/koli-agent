@@ -293,8 +293,10 @@ def test_parts_run_in_order_hint_then_name_order():
     assert turn_parts._in_order([late, b, early, a]) == (early, a, b, late)
 
 
-def test_no_part_modules_ship_with_the_scaffold():
-    assert turn_parts._discover() == ()
+def test_shipped_part_modules_import_and_have_a_hook():
+    # Feature tracks ship part modules; each one imports and has at least one hook.
+    for module in turn_parts._discover():
+        assert any(hasattr(module, h) for h in ("before", "after", "prompt_section"))
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────

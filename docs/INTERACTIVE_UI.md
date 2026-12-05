@@ -58,7 +58,7 @@ types it doesn't know.
 | `taste_deck` | `pairs[[item, item]]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
 | `taste` | `liked[1-5]`, `traits[0-4]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | agent, after the taste rounds | |
 | `colour` | `hex`, `name` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, after a swatch tap | |
-| `commission` | `artwork`, `artist{name, photo_url}`, `sizes`, `size_index`, `colour`, `colour_index`, `budgets`, `budget_index`, `note` (planned: commission, `CHAT_COMMISSION_ENABLED`) | `draft_commission` | |
+| `commission` | `artwork{id, title, image_url, price, currency}`, `artist{name, photo_url}`, `sizes[1-3]{width_cm, height_cm}` (ints 10-400), `size_index`, `colour` (`""` or warmer, cooler, bluer, greener, brighter, softer, darker, lighter), `colour_index` (0 as painted, 1 a little, 2 much), `budgets[1-3]{min, max}` (ints or null; both null is "Open"), `budget_index`, `note` (<= 500) (built: commission, `CHAT_COMMISSION_ENABLED` in agent and backend) | `draft_commission`; the shopper sends it with `POST /v1/commissions` | CommissionBrief |
 | `steps` | `items[{label, detail, state}]`, `state` is `done`, `running` or `waiting` | streamed during a turn | ChatProgress |
 | `page_action` | `action` (`"filter_shop"`), `params` (full filter set), `summary`, `total` (planned: filter-shop, `CHAT_PAGE_ACTIONS_ENABLED`) | `filter_shop`, see below | Main, MobileShop |
 

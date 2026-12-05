@@ -31,9 +31,12 @@ def with_fake(monkeypatch):
     steps._tool_labels.cache_clear()
 
 
-def test_with_no_extra_modules_tools_are_todays_eight():
-    assert _extra._discover() == ()
-    assert [t.name for t in TOOLS] == CORE
+def test_with_no_extra_modules_tools_are_todays_eight(monkeypatch):
+    # Feature modules now ship (flag-gated); without them there are no extra tools,
+    # and the core eight always come first.
+    monkeypatch.setattr(_extra, "_modules", lambda: ())
+    assert _extra.extra_tools() == []
+    assert [t.name for t in TOOLS][:len(CORE)] == CORE
 
 
 def test_core_and_private_modules_are_not_feature_modules():

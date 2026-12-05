@@ -17,6 +17,7 @@ from typing import TypedDict
 from langchain_core.messages import HumanMessage
 
 from app.agent.blocks import clean_title
+from app.services.backend_client import artist_name
 from app.services.search_service import get_product_by_id
 
 
@@ -72,7 +73,7 @@ def load_focus(product_id: str | None) -> FocusedWork | None:
     return {
         "id": product_id,
         "title": title,
-        "artist": clean_title(seller.get("username"), 40).replace("_", " "),
+        "artist": clean_title(artist_name(seller), 40).replace("_", " "),
         "medium": clean_title(row.get("medium"), 40),
         "size": _size(row),
         "price": _money(row.get("price"), row.get("currency")),

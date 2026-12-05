@@ -248,6 +248,28 @@ def absolute_media_url(path: str) -> str:
     return f"{origin}/{path.lstrip('/')}"
 
 
+def _seller_profile(seller) -> dict:
+    profile = seller.get("sellerProfile") if isinstance(seller, dict) else None
+    return profile if isinstance(profile, dict) else {}
+
+
+def artist_name(seller) -> str:
+    """The seller's display name (stripped, at most 60 characters), else the username."""
+    name = _seller_profile(seller).get("displayName")
+    if isinstance(name, str) and name.strip():
+        return " ".join(name.split())[:60]
+    username = seller.get("username") if isinstance(seller, dict) else None
+    return username if isinstance(username, str) else ""
+
+
+def artist_photo(seller) -> str:
+    """The seller's profile photo, only when it is one of our uploads or an https URL."""
+    photo = _seller_profile(seller).get("profilePhoto")
+    if isinstance(photo, str) and photo.startswith(("/uploads/", "https://")):
+        return photo
+    return ""
+
+
 def to_card(row: dict) -> dict:
     """Shape a backend product into the compact form the LLM tools return."""
     images = row.get("images") or []
@@ -255,7 +277,7 @@ def to_card(row: dict) -> dict:
     return {
         "id": row.get("id", ""),
         "title": row.get("title", ""),
-        "artist": seller.get("username") or "",
+        "artist": artist_name(seller),
         "price": str(row.get("price", "")),
         "currency": row.get("currency") or "USD",
         "medium": row.get("medium") or "",
