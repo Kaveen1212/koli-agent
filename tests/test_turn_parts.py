@@ -303,6 +303,11 @@ def test_no_part_modules_ship_with_the_scaffold():
     names = {i.name for i in pkgutil.iter_modules(turn_parts.__path__)
              if not i.name.startswith("_")}
     assert {turn_parts._part_name(m) for m in turn_parts._discover()} == names
+def test_shipped_part_modules_add_no_prompt_with_their_flags_off():
+    # Part modules ship (wall-true-size: wall); with their flags at the default (off)
+    # they add no prompt section.
+    assert all(not m.__name__.rsplit(".", 1)[-1].startswith("_") for m in turn_parts._discover())
+    assert turn_parts.prompt_sections() == []
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ docs/INTERACTIVE_UI.md. Nothing here logs: block contents are customer-facing te
 """
 import json
 import re
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
@@ -60,6 +60,7 @@ class PreviewBlock(TypedDict):
     artwork_id: str
     remaining_today: int | None  # None when the per-user cap is off
     source: str                  # visualization_service.PreviewSource.name
+    scale: NotRequired[dict]     # true-size marks (wall_blocks.clean_scale), measured only
 
 
 class AgentResponse(TypedDict):
@@ -273,12 +274,18 @@ def preview_block(tool_results: list[tuple[str, object]],
         return None
     room = out.get("room_image_url")
     left = out.get("remaining_today")
-    return {"type": "preview", "generation_id": gen_id, "preview_url": url,
-            "before_url": room if isinstance(room, str) and room in own_images else "",
-            "artwork_id": art,
-            "remaining_today": left if isinstance(left, int) and not isinstance(left, bool)
-            else None,
-            "source": _s(out.get("source")) or "gemini"}
+    block: PreviewBlock = {
+        "type": "preview", "generation_id": gen_id, "preview_url": url,
+        "before_url": room if isinstance(room, str) and room in own_images else "",
+        "artwork_id": art,
+        "remaining_today": left if isinstance(left, int) and not isinstance(left, bool)
+        else None,
+        "source": _s(out.get("source")) or "gemini"}
+    from app.agent.wall_blocks import clean_scale  # it imports this module
+    scale = clean_scale(out.get("scale"))
+    if scale:
+        block["scale"] = scale
+    return block
 
 
 def strip_preview_lines(text: str) -> str:

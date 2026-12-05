@@ -77,4 +77,5 @@ def _visualize(room_image_url: str, artwork_id: str, config: RunnableConfig,
     else:  # today's output, field for field
         result.pop("remaining_today", None)
         result.pop("source", None)
+        result.pop("scale", None)
     return result

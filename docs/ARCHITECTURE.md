@@ -188,7 +188,7 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `ask_choices(topics)` | 2-3 topic groups (budget, size, style, category, medium, room) the shopper taps (`choices` block); `CHAT_CHOICES_ENABLED` | `catalogue_facets` (budget bands, categories and mediums from the newest 50 works, cached 10 min) |
 | `compare_works(artwork_ids)` | Two or three works side by side: price, size, shape, medium, framing (`compare` block); `CHAT_COMPARE_ENABLED` | backend `/internal/products/by-ids` |
 | `taste_deck()` | taste-colour (`CHAT_TASTE_ENABLED`). 3-4 pairs of contrasting works to pick between (`taste_deck` block) | `taste_service.deck` (`artwork_embeddings` + backend `/internal/products/by-ids`) |
-| `hang_gallery_wall` | Planned: wall-true-size. Several works on one wall (`gallery` block) | |
+| `hang_gallery_wall(room_image_url, artwork_ids, layout)` | wall-true-size, `CHAT_GALLERY_WALL_ENABLED`. 2-5 works hung together at real size on the shopper's photo, up to 3 arrangements (`gallery` block) | `visualization_service.visualize_group_now` |
 | `draft_commission` | Planned: commission. A commission brief for an artist (`commission` block) | |
 
 Feature tools live in their own modules of `app/agent/tools/`, each exporting `tools()`
@@ -461,5 +461,32 @@ and `app/services/colour_service.py`), plus `INDEX_PALETTE_MAX_PER_RUN` (default
   `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib uv run --frozen --no-sync python scripts/backfill_palettes.py`.
 
 ### wall-true-size
+
+Flags (`app/services/wall_config.py`, all off or default): `CHAT_TRUE_SIZE_ENABLED`,
+`CHAT_GALLERY_WALL_ENABLED`, `GALLERY_GAP_CM` (8), `MAX_GALLERY_VARIANTS` (3, at most 3),
+`GALLERY_RENDER_BUDGET_S` (8).
+
+- **True size** (`CHAT_TRUE_SIZE_ENABLED`). The measure prompt also asks for the main
+  furniture's name and ends (`_FURNITURE_ASK`; `parse_measurement` keeps a whitelisted
+  `furniture` or None, never failing the measurement for it). `MeasuredPreview.render` returns
+  `Rendered.meta = {"scale": true_size.scale_info(...)}`: the quad the art was pasted into, a
+  scale bar (the first of 100/50/20/10 cm that is 5-30 % of the image width, measured through
+  the wall's homography) and a fit line ("Covers 65% of the sofa: close to the two-thirds
+  rule"). `visualize_now` adds `scale` to its result, `preview_block` passes it through
+  `wall_blocks.clean_scale`. A Gemini-made preview has no scale.
+- **Gallery wall** (`CHAT_GALLERY_WALL_ENABLED`). `tools/gallery.py` (`hang_gallery_wall`,
+  self-reporting rows "Measuring your wall", "Hanging {n} works at their real size",
+  "Matching the light"): ids checked against `^[A-Za-z0-9_-]{1,40}$`, one `products_by_ids`
+  call, works without a size or image left out. `gallery_layout.layout` arranges the sizes
+  (row, grid, salon, stack; gaps of `GALLERY_GAP_CM`), `gallery_wall.MeasuredGroup` measures
+  once (cache or prefetch, as a single preview), places the set as one box and each work in it
+  (`place_artwork(quad=...)`), one image per arrangement. `visualize_group_now` caps, writes
+  ONE `generations` row (type `gallery`, `artwork_ids` the ids), watermarks every image; the
+  first image's id is the generation id. No Gemini fallback: `GroupUnavailable(reason)` gives
+  a code-written error. Turn part `turn_parts/wall.py` adds the prompt section
+  (`prompts_wall.py`), the `gallery` block, drops gallery works from the product cards and
+  from the reply's list, and saves `[Shown as gallery wall: <gen>; id "title"; ...]`.
+- Block order: room, preview, gallery, products, chips. The AR seam: `GroupPreviewSource` and
+  `_GROUP_SOURCES` in `visualization_service.py`, keyed by the preview source's name.
 
 ### commission
