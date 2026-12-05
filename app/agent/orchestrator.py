@@ -197,15 +197,18 @@ def _clean_reply(text: str) -> tuple[str, list]:
 
 
 def process_message(user_id: str, message: str, image_url: str = None,
-                    request_id: str | None = None) -> AgentResponse:
+                    request_id: str | None = None,
+                    focus_id: str | None = None) -> AgentResponse:
     """One chat turn: {"response": text, "blocks": [...]} (blocks is [] unless
     CHAT_BLOCKS_ENABLED). Emits exactly one JSON log line (observability.TurnTracker)
     whether it succeeds or raises; the line carries no message text or raw ids.
+    `focus_id` is the product id of the page the shopper has open (format-checked by
+    the router), or None.
     """
     tracker = TurnTracker(request_id or request_id_from(None), user_id,
                           has_image=bool(image_url))
     try:
-        out = _run_turn(user_id, message, image_url, tracker)
+        out = _run_turn(user_id, message, image_url, tracker, focus_id=focus_id)
     except Exception as exc:
         tracker.finish("error", exc)
         raise
@@ -214,7 +217,7 @@ def process_message(user_id: str, message: str, image_url: str = None,
 
 
 def _run_turn(user_id: str, message: str, image_url: str | None,
-              tracker: TurnTracker) -> AgentResponse:
+              tracker: TurnTracker, focus_id: str | None = None) -> AgentResponse:
     history = _load_history(user_id)
 
     # The backend sends its own uploads as "/uploads/..." paths.

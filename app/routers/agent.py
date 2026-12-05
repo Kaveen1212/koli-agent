@@ -12,6 +12,19 @@ from app.observability import request_id_from
 router = APIRouter(prefix="/agent", tags=["agent"])
 
 
+# A product id as the backend mints it (Prisma cuid), or any id of the same alphabet.
+# No comma: the backend's /internal/products/by-ids splits its `ids` on commas.
+PRODUCT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
+
+
+class PageContext(BaseModel):
+    """The page the shopper has open. Only the id: the agent looks the work up itself
+    (app/agent/focus.py) and never trusts a title from the browser."""
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: str = Field(min_length=1, max_length=40, pattern=PRODUCT_ID_PATTERN)
+
+
 class AgentRequest(BaseModel):
     # The backend's SendChatDto already bounds these; the agent re-checks
     # rather than trusting the caller, and refuses fields it does not know.
@@ -20,6 +33,7 @@ class AgentRequest(BaseModel):
     user_id:   str = Field(min_length=1, max_length=128)
     message:   str = Field(max_length=4000)
     image_url: Optional[str] = Field(default=None, max_length=1000)
+    page:      Optional[PageContext] = None
 
 
 def _require_service_token(token: Optional[str]) -> None:
@@ -60,4 +74,5 @@ async def send_message(
         request.message,
         request.image_url,
         request_id,
+        focus_id=request.page.product_id if request.page else None,
     )
