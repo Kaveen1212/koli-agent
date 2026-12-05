@@ -87,15 +87,18 @@ def test_similar_artworks_without_price_max_keeps_every_price(monkeypatch):
     assert [r["id"] for r in search_service.similar_artworks("c1")] == ["c2", "c3"]
 
 
-def test_similar_artworks_is_empty_for_an_unindexed_work_or_a_down_backend(monkeypatch):
+def test_similar_artworks_is_empty_for_an_unindexed_work(monkeypatch):
     monkeypatch.setattr(search_service, "_neighbour_ids", lambda artwork_id, limit: [])
     monkeypatch.setattr(search_service, "products_by_ids",
                         lambda ids: pytest.fail("nothing to hydrate"))
     assert search_service.similar_artworks("c1") == []
 
+
+def test_similar_artworks_lets_a_down_backend_propagate(monkeypatch):
     def down(ids):
         raise search_service.BackendUnavailable("down")
 
     monkeypatch.setattr(search_service, "_neighbour_ids", lambda artwork_id, limit: ["c2"])
     monkeypatch.setattr(search_service, "products_by_ids", down)
-    assert search_service.similar_artworks("c1") == []
+    with pytest.raises(search_service.BackendUnavailable):
+        search_service.similar_artworks("c1")

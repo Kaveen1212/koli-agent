@@ -110,15 +110,14 @@ def similar_artworks(artwork_id: str, price_max: float = 0, limit: int = 5) -> l
     """Sellable works closest to `artwork_id`, never that work itself.
 
     Same rows as search_artworks (backend products, similarity order), so the tool
-    turns them into the same cards. price_max 0 means no limit.
+    turns them into the same cards. price_max 0 means no limit. Raises BackendUnavailable
+    when the product lookup fails.
     """
     candidate_ids = _neighbour_ids(artwork_id, limit * _CANDIDATE_MULTIPLIER)
     if not candidate_ids:
         return []
-    try:
-        products = products_by_ids(candidate_ids)
-    except BackendUnavailable:
-        return []
+    # BackendUnavailable propagates: the tool reports it as an error, not as "no similar works".
+    products = products_by_ids(candidate_ids)
     products = [p for p in products if p.get("id") != artwork_id]
     if price_max:
         products = [p for p in products if float(p.get("price") or 0) <= price_max]
