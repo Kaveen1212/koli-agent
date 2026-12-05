@@ -189,7 +189,7 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `compare_works(artwork_ids)` | Two or three works side by side: price, size, shape, medium, framing (`compare` block); `CHAT_COMPARE_ENABLED` | backend `/internal/products/by-ids` |
 | `taste_deck()` | taste-colour (`CHAT_TASTE_ENABLED`). 3-4 pairs of contrasting works to pick between (`taste_deck` block) | `taste_service.deck` (`artwork_embeddings` + backend `/internal/products/by-ids`) |
 | `hang_gallery_wall(room_image_url, artwork_ids, layout)` | wall-true-size, `CHAT_GALLERY_WALL_ENABLED`. 2-5 works hung together at real size on the shopper's photo, up to 3 arrangements (`gallery` block) | `visualization_service.visualize_group_now` |
-| `draft_commission` | Planned: commission. A commission brief for an artist (`commission` block) | |
+| `draft_commission(artwork_id, width_cm, size, colour, note)` | A pre-filled commission brief for the work's artist (`commission` block): sizes from its real size, budgets from its price; signed-in only; never sends anything | backend `/internal/products/by-ids` |
 
 Feature tools live in their own modules of `app/agent/tools/`, each exporting `tools()`
 (empty while its flag is off), `STEP_LABELS` and `SELF_REPORTING`. `tools/_extra.py` finds
@@ -490,3 +490,17 @@ Flags (`app/services/wall_config.py`, all off or default): `CHAT_TRUE_SIZE_ENABL
   `_GROUP_SOURCES` in `visualization_service.py`, keyed by the preview source's name.
 
 ### commission
+
+Flag `CHAT_COMMISSION_ENABLED` (in `app/agent/commission.py`; the backend has its own flag of
+the same name). When the shopper asks for a catalogue work "but bigger and bluer",
+`draft_commission` (`app/agent/tools/commission.py`) loads the work through `by-ids` and
+returns a brief: 1-3 sizes worked out from its real size (rounded to 5 cm, 10-400 cm), a
+colour step from a fixed list, budgets scaled from its price by area (rounded to 50) plus
+"Open", the artist's display name and photo, and the shopper's note with markdown, URLs and
+any sentence about money or deadlines removed. Anonymous visitors get `sign_in_required`.
+The turn part (`turn_parts/commission.py`, runs last) builds the `commission` block, drops
+the base work from the cards, replaces the reply with a fixed sentence (no price, no
+timeline), removes the chips, saves `[Shown as commission brief: id "title" for name]` in
+history and logs `commission: 1` in the turn line. The shopper sends the brief from the card
+(backend `POST /v1/commissions`); the agent never sends it. `products.items[].artist` and the
+focus note now use the seller's display name (`backend_client.artist_name`).
