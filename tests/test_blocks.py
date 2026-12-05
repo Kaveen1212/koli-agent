@@ -8,7 +8,8 @@ from langgraph.graph import MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.agent import blocks, orchestrator
-from app.agent.blocks import cards_note, products_block, split_chips, turn_tool_messages
+from app.agent.blocks import (cards_note, clean_title, products_block, split_chips,
+                              turn_tool_messages)
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
 from app.agent.tools import artwork
 from app.services.backend_client import to_card
@@ -157,6 +158,23 @@ def test_cards_note_lists_ids_and_titles_on_one_line():
     note = cards_note(block)
     assert note == "[Shown as cards: p1 \"Say 'hi' (x)\"; p2 \"Title 2\"]"
     assert split_chips(f"Reply.\n{note}") == ("Reply.", [])
+
+
+@pytest.mark.parametrize("value, limit, out", [
+    (None, 80, ""),
+    (42, 80, ""),
+    ("  Blue\n\tnight   sky ", 80, "Blue night sky"),
+    ("abcdefghij", 4, "abcd"),
+    ('Say "hi"', 80, "Say 'hi'"),
+    ("[a]", 80, "(a)"),
+    ("<b>", 80, "(b)"),
+])
+def test_clean_title_is_one_safe_clipped_line(value, limit, out):
+    assert clean_title(value, limit) == out
+
+
+def test_clean_title_clips_before_replacing():
+    assert clean_title("x" * 79 + '"tail', 80) == "x" * 79 + "'"
 
 
 # ── the chat turn, flag on and off ──────────────────────────────────────────

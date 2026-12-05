@@ -189,14 +189,23 @@ def split_chips(text: str) -> tuple[str, list[Chip]]:
     return text, chips
 
 
+def clean_title(value, limit: int = 80) -> str:
+    """Seller text made safe for a note: one line, at most `limit` characters, no `"`,
+    `[`, `]`, `<` or `>` (it must not close a quote, a `[...]` note or a tag).
+    "" when `value` is not a string.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())[:limit]
+    return (text.replace('"', "'").replace("[", "(").replace("]", ")")
+            .replace("<", "(").replace(">", ")"))
+
+
 def cards_note(block: ProductsBlock) -> str:
     """One line saved with the assistant's reply in history, so "the second one"
     still means something on the next turn: `[Shown as cards: id "title"; ...]`.
     """
-    def clean(title: str) -> str:
-        title = " ".join(title.split())[:80]
-        return title.replace('"', "'").replace("[", "(").replace("]", ")")
-    shown = "; ".join(f'{i["id"]} "{clean(i["title"])}"' for i in block["items"])
+    shown = "; ".join(f'{i["id"]} "{clean_title(i["title"])}"' for i in block["items"])
     return f"[Shown as cards: {shown}]"
 
 
