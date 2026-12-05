@@ -2,7 +2,8 @@
 
 Status: proposal, December 2026. Slice 1 (`products` and `chips` blocks, behind the agent's
 `CHAT_BLOCKS_ENABLED`) built on branch `feat/chat-reply-blocks`; slice 2 (`room` and `preview`,
-same flag) on `feat/chat-reveal`. The rest is not built yet.
+same flag) on `feat/chat-reveal`. Chat focus (`page` in the request, the `similar_to` tool) on
+`feat/chat-focus`. The rest is not built yet.
 Mockups: "Interactive art assistant: UI mockups" canvas, https://claude.ai/artifact/4iQ8AV4ZdkYHdf2ivhbpPf
 (private until its owner shares it). All artworks, artists and prices in the mockups are invented.
 
@@ -62,6 +63,28 @@ Built blocks come in the order `room`, `preview`, `products`, `chips`, at most o
 `steps` only makes sense once replies stream (server-sent events from agent to backend to
 browser). Until then, skip it.
 
+### Request: the work whose page is open (built, `feat/chat-focus`)
+
+The browser sends the page with each message, the backend checks it and renames it, and the
+agent looks the work up itself.
+
+| Hop | Shape |
+|---|---|
+| Browser → backend `POST /v1/chat` | `{message, history, sessionId, imageUrl?, page?: {productId}}` |
+| Backend → agent `POST /agent/message` | `{user_id, message, image_url, page?: {product_id}}` |
+
+- `page` is optional at every hop; without it a turn is as before. No other key is accepted
+  (`forbidNonWhitelisted` in the backend, `extra="forbid"` in the agent).
+- `productId` matches `^[A-Za-z0-9_-]{1,40}$` (Prisma cuids fit; a comma would split the
+  agent's `by-ids` lookup). Only the id crosses the wire: title, artist, medium, size and
+  price come from the backend's product API, never from the browser.
+- An unknown or unpublished id is ignored: no focus, a normal answer.
+- The agent adds a per-turn note with the work's facts (never saved), appends
+  `[Viewing: id "title"]` to the saved user message, and never shows the open work as a card.
+- The frontend sends it while the shopper is on `/art/:productId` and has not pressed ✕ on the
+  "Viewing" chip for that work. Starter rows on a work page send it too.
+- Later, the `filter_shop` slice can grow `page` into `{kind: "shop", filters}`.
+
 ## Acting outside the chat window
 
 Research verdict: worth doing, but only for low-risk, reversible changes, and only where it saves
@@ -88,8 +111,9 @@ Guardrails:
 - Allow-list actions and params in the frontend. Anything else is dropped.
 - Never navigate away from a product page, the cart or checkout without a click.
 - Never add to cart, order or pay on the shopper's behalf.
-- Send the current page to the agent with each message (`page: {route, params, product_id}`) so
-  it knows about filters the shopper changed by hand.
+- Send the current page to the agent with each message so it knows what the shopper is looking
+  at. Built for work pages (`page: {product_id}`, see "Request" above); shop filters are not
+  sent yet.
 
 ## Experience direction: a gallery visit, not a chatbot
 

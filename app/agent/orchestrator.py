@@ -6,6 +6,7 @@ import uuid
 import httpx
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import messages_from_dict, messages_to_dict
 from langgraph.graph import StateGraph, MessagesState
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -14,6 +15,7 @@ from app.agent.blocks import (AgentResponse, cards_note, drop_card_list, own_ima
                               preview_note, products_block, room_block, room_note,
                               split_chips, strip_cards_note, strip_preview_lines,
                               turn_tool_messages)
+from app.agent.focus import focus_note, load_focus, viewing_note, with_viewing_note
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
 from app.agent.tools import TOOLS
 from app.config import GEMINI_API_KEY, AGENT_MODEL, MAX_HISTORY_TURNS, CHAT_BLOCKS_ENABLED
@@ -95,9 +97,21 @@ def system_prompt() -> str:
     return SYSTEM_PROMPT_BLOCKS if CHAT_BLOCKS_ENABLED else SYSTEM_PROMPT
 
 
-def agent_node(state: MessagesState):
-    """The agent node — Gemini reads the messages and decides what to do."""
-    messages = [SystemMessage(content=system_prompt())] + state["messages"]
+def _system_messages(note: str | None) -> list:
+    """The system prompt, then this turn's focus note when the shopper has a work open.
+    Built fresh on every call and never saved. langchain_google_genai merges every
+    SystemMessage into Gemini's system instruction, so the note lands there too."""
+    messages = [SystemMessage(content=system_prompt())]
+    if note:
+        messages.append(SystemMessage(content=note))
+    return messages
+
+
+def agent_node(state: MessagesState, config: RunnableConfig):
+    """The agent node — Gemini reads the messages and decides what to do. The focus
+    note comes from the run config (see _run_turn), the same way user_id does."""
+    note = ((config or {}).get("configurable") or {}).get("focus_note")
+    messages = _system_messages(note) + state["messages"]
     gemini_messages = _prepare_for_gemini(messages)
     response = model_with_tools.invoke(gemini_messages)
     return {"messages": [response]}
@@ -171,7 +185,8 @@ def _text_of(msg) -> str:
     return (content or "").strip()
 
 
-def _recover_reply(messages: list, config: dict | None = None) -> str:
+def _recover_reply(messages: list, config: dict | None = None,
+                   note: str | None = None) -> str:
     """Gemini sometimes ends a turn with no text at all — typically right after a
     tool came back empty — and the backend turns an empty reply into an error
     for the customer. Ask once more with tool calls disabled, then fall back to
@@ -183,7 +198,7 @@ def _recover_reply(messages: list, config: dict | None = None) -> str:
     try:
         text_only = model.bind_tools(TOOLS, tool_choice="none")
         response = text_only.invoke(_prepare_for_gemini(
-            [SystemMessage(content=system_prompt())] + convo + [_NUDGE]), config=config)
+            _system_messages(note) + convo + [_NUDGE]), config=config)
         return _text_of(response) or _FALLBACK_REPLY
     except Exception:
         logger.exception("Empty-reply recovery failed; using the fixed reply")
@@ -219,6 +234,10 @@ def process_message(user_id: str, message: str, image_url: str = None,
 def _run_turn(user_id: str, message: str, image_url: str | None,
               tracker: TurnTracker, focus_id: str | None = None) -> AgentResponse:
     history = _load_history(user_id)
+    # The work whose page is open: facts from the backend, never from the request.
+    # None for no page, an unknown or unpublished work, or a backend that is down.
+    focus = load_focus(focus_id)
+    note = focus_note(focus) if focus else None
 
     # The backend sends its own uploads as "/uploads/..." paths.
     if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
@@ -235,10 +254,13 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
         user_msg = HumanMessage(content=message, id=str(uuid.uuid4()))
 
     history.append(user_msg)
+    user_idx = len(history) - 1
 
     # Tools read the caller's identity from the config (see tools/_identity.py),
     # not from their own arguments, which the model — and so the visitor — picks.
-    config = {"configurable": {"user_id": user_id}, "callbacks": [tracker]}
+    # agent_node reads this turn's focus note from it too; the config is not saved.
+    config = {"configurable": {"user_id": user_id, "focus_note": note},
+              "callbacks": [tracker]}
     result = graph.invoke({"messages": history}, config=config)
     last_msg = result["messages"][-1]
     # History may hold `[Shown as cards: ...]` notes even with the flag off (kill
@@ -248,7 +270,7 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     if not reply:
         tracker.recovered_empty_reply = True
         reply, chips = _clean_reply(
-            _recover_reply(result["messages"], config={"callbacks": [tracker]}))
+            _recover_reply(result["messages"], config={"callbacks": [tracker]}, note=note))
         if not reply:
             reply, chips = _FALLBACK_REPLY, []  # the fixed reply never carries chips
         last_msg = AIMessage(content=reply)
@@ -258,7 +280,7 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
         results = turn_tool_messages(result["messages"], user_msg.id)
         room = room_block(results)
         preview = preview_block(results, own_image_urls(result["messages"]))
-        products = products_block(results)
+        products = products_block(results, exclude_id=focus_id)
         # The cards show the pieces and the bubble is plain text, so list items that
         # name a card are dropped and markdown is stripped. Saved history gets the same.
         if products:
@@ -277,6 +299,9 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
                              products and cards_note(products)) if n]
         if notes:
             saved = "\n\n".join([reply, *notes])
+    # Like the cards note on the reply: later turns can still tell which work was open.
+    if focus:
+        history[user_idx] = with_viewing_note(user_msg, viewing_note(focus))
     if saved != _text_of(last_msg):
         last_msg = AIMessage(content=saved)
     history.append(last_msg)

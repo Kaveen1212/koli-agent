@@ -63,11 +63,19 @@ login, rate limits and quotas live.
    then sends `POST /v1/chat`. The UI shows "Thinking…", then "Still thinking…" after 12 s.
 2. Backend picks the conversation key: the user id, or `anon:<id>` from a session token it
    signed. Consumes quota (60/day signed-in, 15/day anon, 45/day per IP, 1500/day global).
-3. Backend posts `{user_id, message, image_url}` to `/agent/message`.
-4. `send_message` checks the token, validates the body (`extra="forbid"`, message ≤ 4000
-   chars), and runs `process_message` in a thread pool (it blocks on DB and Gemini).
-5. `_run_turn` loads history, appends the new `HumanMessage` (text + image part when a
-   photo is attached), and calls `graph.invoke(...)` with `user_id` in the run config.
+3. Backend posts `{user_id, message, image_url, page?}` to `/agent/message`. `page` is
+   `{product_id}`, the work whose page the shopper has open, sent only when the browser sent
+   `page: {productId}` (format checked by `SendChatDto`: letters, digits, `_`, `-`, at most 40).
+4. `send_message` checks the token, validates the body (`extra="forbid"`, on `PageContext`
+   too; message ≤ 4000 chars; `product_id` against the same pattern), and runs
+   `process_message` in a thread pool (it blocks on DB and Gemini).
+5. `_run_turn` loads history and, when `page` was sent, looks the work up
+   (`focus.load_focus`: one backend `by-ids` call; an unknown, unpublished or unreachable
+   work gives no focus and no error). It appends the new `HumanMessage` (text + image part
+   when a photo is attached) and calls `graph.invoke(...)` with `user_id` and `focus_note`
+   in the run config. `agent_node` adds the focus note (the work's id, then its seller-written facts
+   inside `<catalogue_data>…</catalogue_data>`, labelled as data, not instructions) as a second `SystemMessage` on every model call; it is
+   never saved.
 6. The graph loops agent ⇄ tools until Gemini answers without tool calls.
 7. If the final text is empty, `_recover_reply` asks once more with tools disabled, then
    falls back to a fixed sentence.
@@ -76,13 +84,15 @@ login, rate limits and quotas live.
    step 7), and `blocks` is built from this turn's `ToolMessage`s, in this order, at most one
    of each: `room` (latest `analyze_room` with a palette), `preview` (latest successful
    `visualize_on_wall` or `stage_decor`; `before_url` only if the room photo is an image part
-   of a user message in this chat), product cards from `search_art`, `filter_by_category` and
-   `find_artwork_by_title` (dedupe by id, at most 5), then chips (at most 3). The saved
+   of a user message in this chat), product cards from `search_art`, `similar_to`,
+   `filter_by_category` and `find_artwork_by_title` (dedupe by id, the open work left out,
+   at most 5), then chips (at most 3). The saved
    assistant message gets notes such as `[Shown room: ...]`, `[Shown as wall preview: <id>]`
    and `[Shown as cards: id "title"; ...]` so the next turn can refer to them; blocks
    themselves are not stored. The reply text is made plain text (markdown stripped) and,
    when there are product cards, list items that name a card are dropped; history stores that text.
-9. History is trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
+9. With a focus, the saved user message gets `[Viewing: id "title"]` appended. History is
+   trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
    The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
    cards and chips under it.
 
@@ -97,6 +107,7 @@ login, rate limits and quotas live.
 | `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
 | `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
 | `app/agent/blocks.py` | Reply blocks (room, preview, cards, chips) built from this turn's tool results |
+| `app/agent/focus.py` | The work whose page is open: facts from the backend, the per-turn note, the `[Viewing]` history note |
 | `app/agent/tools/` | The 8 tools the model can call; `_identity.py` reads who is asking |
 | `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
 | `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
@@ -106,7 +117,7 @@ login, rate limits and quotas live.
 
 `StateGraph(MessagesState)` with two nodes:
 
-- `agent` → prepends `SYSTEM_PROMPT`, runs `_prepare_for_gemini`, calls
+- `agent` → prepends `SYSTEM_PROMPT` (and this turn's focus note from the run config), runs `_prepare_for_gemini`, calls
   `model_with_tools.invoke` (`gemini-2.5-flash`, temperature 0.7, `max_retries=3`).
 - `tools` → `ToolNode(TOOLS)`: runs each requested function, returns `ToolMessage`s.
 - Edges: entry `agent`; `tools_condition` sends to `tools` when the last `AIMessage` has
@@ -138,6 +149,8 @@ explain them. Empty results return a `note` telling the model what to say.
 - Trimmed to the last `MAX_HISTORY_TURNS * 4` = 80 messages, cut at a `HumanMessage` so no
   orphan tool message is sent. Saved with `INSERT … ON CONFLICT DO UPDATE`.
 - The backend's `history` field from the browser is ignored; the agent's table is the truth.
+- A turn with a focus saves its user message with `[Viewing: id "title"]` at the end. The
+  per-turn focus `SystemMessage` is not stored.
 
 ### Identity and cost guards
 

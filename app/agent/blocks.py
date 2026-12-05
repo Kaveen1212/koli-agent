@@ -81,9 +81,9 @@ _CHIPS_LINE = re.compile(r"^(?:[^\w\n]|_)*chips\s*:(.*)$", re.IGNORECASE | re.MU
 # Or tacked onto the end of the last sentence ("... want more? CHIPS: a | b"):
 # _text_of joins content parts with spaces, so the line break can be lost.
 _CHIPS_TAIL = re.compile(r"[ \t*_]*\bCHIPS\s*:([^\n]*)\Z")
-# Any history note this module writes: "[Shown as cards: ...]", "[Shown as wall
-# preview: ...]" or "[Shown room: ...]".
-_CARDS_NOTE = re.compile(r"\[Shown (?:as |room:)[^\]]*\]")
+# Any history note: "[Shown as cards: ...]", "[Shown as wall preview: ...]" or
+# "[Shown room: ...]" from this module, "[Viewing: ...]" from focus.py.
+_CARDS_NOTE = re.compile(r"\[(?:Shown (?:as |room:)|Viewing:)[^\]]*\]")
 # Slice-1 prompts asked for "PREVIEW: <url>"; with the preview block the URL must
 # not reach the text. On a line of its own, or joined onto a sentence.
 _PREVIEW_LINE = re.compile(r"^(?:[^\w\n]|_)*PREVIEW\s*:.*$\n?", re.MULTILINE)
@@ -128,10 +128,13 @@ def _s(value) -> str:
     return value if isinstance(value, str) else ("" if value is None else str(value))
 
 
-def products_block(tool_results: list[tuple[str, object]]) -> ProductsBlock | None:
+def products_block(tool_results: list[tuple[str, object]],
+                   exclude_id: str | None = None) -> ProductsBlock | None:
     """Cards from the product tools, latest call first (if the model searched again,
     its text describes the last results), items in each call's own order, first of
-    each id kept, at most 5.
+    each id kept, at most 5. `exclude_id` is the work whose page is open: it never
+    shows as a card, whatever the model asked for (flash-lite does not always follow
+    the prompt).
     """
     items: list[ProductItem] = []
     seen: set[str] = set()
@@ -142,7 +145,7 @@ def products_block(tool_results: list[tuple[str, object]]) -> ProductsBlock | No
             if not isinstance(row, dict) or "error" in row or "note" in row:
                 continue
             pid = row.get("id")
-            if not isinstance(pid, str) or not pid or pid in seen:
+            if not isinstance(pid, str) or not pid or pid in seen or pid == exclude_id:
                 continue
             seen.add(pid)
             items.append({
