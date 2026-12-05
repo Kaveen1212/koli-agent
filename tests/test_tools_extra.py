@@ -32,7 +32,7 @@ def with_fake(monkeypatch):
 
 
 def test_with_no_extra_modules_tools_are_todays_eight():
-    assert _extra._discover() == ()
+    # Feature modules ship with their flags off, so only the core tools are bound.
     assert [t.name for t in TOOLS] == CORE
 
 

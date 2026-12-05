@@ -48,13 +48,13 @@ types it doesn't know.
 |---|---|---|---|
 | `products` | `items[{id, title, artist, medium, size, price, image_url}]`, `total`, `shop_query?` | `search_art`, `filter_by_category`, `find_artwork_by_title` | ChatCards, MobileChat |
 | `chips` | `items[{label, message}]` | agent, after any reply | ChatCards |
-| `choices` | `groups[1-4]{key, label, multi, options[2-8]}`, `submit_label` (planned: choices-compare, `CHAT_CHOICES_ENABLED`) | `ask_choices`, when the ask is vague | ChatPicker |
+| `choices` | `groups[1-4]{key, label, multi, options[2-8]}`, `submit_label` (built on `feat/chat-choices-compare`, `CHAT_CHOICES_ENABLED`). Key `^[a-z][a-z0-9_]{0,23}$`, unique; label 1-40; `multi` a boolean; options unique, 1-40 chars; `submit_label` 1-24. Shown only on a turn with no compare, no cards, no photo and no choices just before; it replaces the chips and the text becomes one invitation line. Submitting sends a plain message, `"Budget: $150–500. Style: Botanical, Minimal."` (groups in order, picks in option order, empty groups left out). Reuse: another tool returns `{"choices": build_choices(groups, label)}` and adds its name to `CHOICE_TOOLS` (`app/agent/choices.py`) | `ask_choices`, when the ask is vague | ChatPicker |
 | `room` | `palette[{name, hex}]` (1-5, main wall first, hex `#rrggbb`), `light`, `style`, `advice` (built) | `analyze_room` | ChatRoom |
 | `room.matchable` | `matchable?: true` on `room` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | `analyze_room` | ChatRoom |
 | `preview` | `generation_id`, `preview_url`, `before_url`, `artwork_id`, `remaining_today`, `source` (built) | `visualize_on_wall`, `stage_decor` | ChatPreview |
 | `preview.scale` | `scale?: {size, works[1-5]{quad, w_cm, h_cm}, bar\|null, fit}` on `preview` (planned: wall-true-size, `CHAT_TRUE_SIZE_ENABLED`) | `visualize_on_wall` | ChatPreview |
 | `gallery` | `generation_id`, `variants[1-3]{layout, image_id, preview_url, scale?}`, `items[2-5]`, `before_url`, `remaining_today`, `source` (planned: wall-true-size, `CHAT_GALLERY_WALL_ENABLED`) | `hang_gallery_wall` | |
-| `compare` | `items[2-3]` (product shape), `rows[1-8]{key, label, values}` (planned: choices-compare, `CHAT_COMPARE_ENABLED`) | `compare_works`, over two or three products | ChatCompare |
+| `compare` | `items[2-3]` (product shape, unique ids), `rows[1-8]{key, label, values}` (built on `feat/chat-choices-compare`, `CHAT_COMPARE_ENABLED`). Row key as for choices, label 1-24, `values` exactly one 1-80 char string per item. The agent sends `price`, `size`, `shape`, `medium`, `framing` in that order, from backend facts only, and leaves out a row whose every value is "—". A compare removes the products and choices blocks and any markdown table in the text | `compare_works`, over two or three products | ChatCompare |
 | `taste_deck` | `pairs[[item, item]]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
 | `taste` | `liked[1-5]`, `traits[0-4]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | agent, after the taste rounds | |
 | `colour` | `hex`, `name` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, after a swatch tap | |
