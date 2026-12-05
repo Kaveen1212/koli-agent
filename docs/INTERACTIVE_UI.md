@@ -50,14 +50,14 @@ types it doesn't know.
 | `chips` | `items[{label, message}]` | agent, after any reply | ChatCards |
 | `choices` | `groups[1-4]{key, label, multi, options[2-8]}`, `submit_label` (planned: choices-compare, `CHAT_CHOICES_ENABLED`) | `ask_choices`, when the ask is vague | ChatPicker |
 | `room` | `palette[{name, hex}]` (1-5, main wall first, hex `#rrggbb`), `light`, `style`, `advice` (built) | `analyze_room` | ChatRoom |
-| `room.matchable` | `matchable?: true` on `room` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | `analyze_room` | ChatRoom |
+| `room.matchable` | `matchable?: true` on `room`, only when colour match is on and at least 6 unsold works have a palette (built: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | `analyze_room` | ChatRoom |
 | `preview` | `generation_id`, `preview_url`, `before_url`, `artwork_id`, `remaining_today`, `source` (built) | `visualize_on_wall`, `stage_decor` | ChatPreview |
 | `preview.scale` | `scale?: {size, works[1-5]{quad, w_cm, h_cm}, bar\|null, fit}` on `preview` (planned: wall-true-size, `CHAT_TRUE_SIZE_ENABLED`) | `visualize_on_wall` | ChatPreview |
 | `gallery` | `generation_id`, `variants[1-3]{layout, image_id, preview_url, scale?}`, `items[2-5]`, `before_url`, `remaining_today`, `source` (planned: wall-true-size, `CHAT_GALLERY_WALL_ENABLED`) | `hang_gallery_wall` | |
 | `compare` | `items[2-3]` (product shape), `rows[1-8]{key, label, values}` (planned: choices-compare, `CHAT_COMPARE_ENABLED`) | `compare_works`, over two or three products | ChatCompare |
-| `taste_deck` | `pairs[[item, item]]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
-| `taste` | `liked[1-5]`, `traits[0-4]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | agent, after the taste rounds | |
-| `colour` | `hex`, `name` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, after a swatch tap | |
+| `taste_deck` | `pairs[[item, item]]`, 1-5 pairs of two different works, each item the `products` item shape; the agent sends 3-4. A deck turn carries no chips (built: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
+| `taste` | `liked[1-5]` (product items), `traits[0-4]` (each at most 24 chars: colour family, category, medium, "Under $X"); followed by `products` with the picks (built: taste-colour, `CHAT_TASTE_ENABLED`) | agent, on a request with `taste` | |
+| `colour` | `hex` (`#rrggbb`, lower case), `name` (at most 24 chars); always followed by `products` with the matches (built: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, on a request with `colour` | |
 | `commission` | `artwork`, `artist{name, photo_url}`, `sizes`, `size_index`, `colour`, `colour_index`, `budgets`, `budget_index`, `note` (planned: commission, `CHAT_COMMISSION_ENABLED`) | `draft_commission` | |
 | `steps` | `items[{label, detail, state}]`, `state` is `done`, `running` or `waiting` | streamed during a turn | ChatProgress |
 | `page_action` | `action` (`"filter_shop"`), `params` (full filter set), `summary`, `total` (planned: filter-shop, `CHAT_PAGE_ACTIONS_ENABLED`) | `filter_shop`, see below | Main, MobileShop |
@@ -113,8 +113,8 @@ extras.
 | Field | Shape (browser, camelCase; agent, snake_case) | Track |
 |---|---|---|
 | `page.shop` | `page` is `{productId}` or `{shop: {q, category, medium, sellerId, minPrice, maxPrice, sort}}`, exactly one | planned: filter-shop |
-| `taste` | `{liked[], passed[]}`, at most 12 ids each | planned: taste-colour |
-| `colour` | `{hex, name}` | planned: taste-colour |
+| `taste` | `{liked[], passed[]}`, both required, at most 12 product ids each. Sent by the deck's last tap; the agent shows the picks (`taste` + `products`) | built: taste-colour |
+| `colour` | `{hex, name}`: hex `^#[0-9a-f]{6}$`, name `^\p{L}[\p{L} '-]{0,23}$`. Sent by a room swatch tap; with `taste` too, `taste` wins | built: taste-colour |
 
 ### Turn parts
 

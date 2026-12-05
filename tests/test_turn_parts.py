@@ -293,8 +293,11 @@ def test_parts_run_in_order_hint_then_name_order():
     assert turn_parts._in_order([late, b, early, a]) == (early, a, b, late)
 
 
-def test_no_part_modules_ship_with_the_scaffold():
-    assert turn_parts._discover() == ()
+def test_every_shipped_part_module_imports():
+    import pkgutil
+    names = {i.name for i in pkgutil.iter_modules(turn_parts.__path__)
+             if not i.name.startswith("_")}
+    assert {turn_parts._part_name(m) for m in turn_parts._discover()} == names
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────

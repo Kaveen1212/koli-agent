@@ -31,8 +31,9 @@ def with_fake(monkeypatch):
     steps._tool_labels.cache_clear()
 
 
-def test_with_no_extra_modules_tools_are_todays_eight():
-    assert _extra._discover() == ()
+def test_flag_off_feature_modules_add_no_tool():
+    # Feature modules ship flag-gated: with every flag off (the default) they add no tool.
+    assert all(not m.tools() for m in _extra._discover() if hasattr(m, "tools"))
     assert [t.name for t in TOOLS] == CORE
 
 
