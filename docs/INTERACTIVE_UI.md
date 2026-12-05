@@ -48,14 +48,22 @@ types it doesn't know.
 |---|---|---|---|
 | `products` | `items[{id, title, artist, medium, size, price, image_url}]`, `total`, `shop_query?` | `search_art`, `filter_by_category`, `find_artwork_by_title` | ChatCards, MobileChat |
 | `chips` | `items[{label, message}]` | agent, after any reply | ChatCards |
-| `choices` | `groups[{key, label, multi, options[]}]`, `submit_label` | agent, when the ask is vague | ChatPicker |
+| `choices` | `groups[1-4]{key, label, multi, options[2-8]}`, `submit_label` (planned: choices-compare, `CHAT_CHOICES_ENABLED`) | `ask_choices`, when the ask is vague | ChatPicker |
 | `room` | `palette[{name, hex}]` (1-5, main wall first, hex `#rrggbb`), `light`, `style`, `advice` (built) | `analyze_room` | ChatRoom |
+| `room.matchable` | `matchable?: true` on `room` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | `analyze_room` | ChatRoom |
 | `preview` | `generation_id`, `preview_url`, `before_url`, `artwork_id`, `remaining_today`, `source` (built) | `visualize_on_wall`, `stage_decor` | ChatPreview |
-| `compare` | `ids[]`, `rows[{label, values[]}]` | agent over two or three products | ChatCompare |
+| `preview.scale` | `scale?: {size, works[1-5]{quad, w_cm, h_cm}, bar\|null, fit}` on `preview` (planned: wall-true-size, `CHAT_TRUE_SIZE_ENABLED`) | `visualize_on_wall` | ChatPreview |
+| `gallery` | `generation_id`, `variants[1-3]{layout, image_id, preview_url, scale?}`, `items[2-5]`, `before_url`, `remaining_today`, `source` (planned: wall-true-size, `CHAT_GALLERY_WALL_ENABLED`) | `hang_gallery_wall` | |
+| `compare` | `items[2-3]` (product shape), `rows[1-8]{key, label, values}` (planned: choices-compare, `CHAT_COMPARE_ENABLED`) | `compare_works`, over two or three products | ChatCompare |
+| `taste_deck` | `pairs[[item, item]]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
+| `taste` | `liked[1-5]`, `traits[0-4]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | agent, after the taste rounds | |
+| `colour` | `hex`, `name` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | agent, after a swatch tap | |
+| `commission` | `artwork`, `artist{name, photo_url}`, `sizes`, `size_index`, `colour`, `colour_index`, `budgets`, `budget_index`, `note` (planned: commission, `CHAT_COMMISSION_ENABLED`) | `draft_commission` | |
 | `steps` | `items[{label, detail, state}]`, `state` is `done`, `running` or `waiting` | streamed during a turn | ChatProgress |
-| `page_action` | `action`, `params`, `summary` | agent, see below | Main, MobileShop |
+| `page_action` | `action` (`"filter_shop"`), `params` (full filter set), `summary`, `total` (planned: filter-shop, `CHAT_PAGE_ACTIONS_ENABLED`) | `filter_shop`, see below | Main, MobileShop |
 
-Built blocks come in the order `room`, `preview`, `products`, `chips`, at most one of each.
+Built blocks come in the order `room`, `preview`, `products`, `chips`, at most one of each
+(with turn parts, `BLOCK_ORDER` in `app/agent/turn_parts/__init__.py`).
 `before_url` is the room photo only when it is an image part of a user message in this chat
 (the backend's own upload), else `""`. `remaining_today` is `null` when the per-user cap is off.
 `free_wall_cm` is not built.
@@ -84,6 +92,47 @@ agent looks the work up itself.
 - The frontend sends it while the shopper is on `/art/:productId` and has not pressed ✕ on the
   "Viewing" chip for that work. Starter rows on a work page send it too.
 - Later, the `filter_shop` slice can grow `page` into `{kind: "shop", filters}`.
+
+### Request: planned fields
+
+Each is optional and sent browser → backend → agent. Both services refuse fields they do
+not know (backend `forbidNonWhitelisted`, agent `extra="forbid"`), so each field takes four
+edits, each on its track's own pre-seeded line:
+
+1. backend `SendChatDto`, with validators;
+2. backend `agentExtras` (`src/modules/chat/chat-agent-extras.ts`);
+3. agent `AgentRequest` (or `PageContext`) field with bounds (`app/routers/agent.py`);
+4. agent: one `ctx` line in `_turn_kwargs`, keyed by the field's name.
+
+Deploy order: agent, then backend, then frontend, with the feature's flag off until all three
+are live. Shipped out of order, every chat turn fails: a 422 from an older agent, or a 400
+from an older backend. Extras never replace the core request fields (`user_id`, `message`,
+`image_url`, `page`, `history`, `sessionId`): the backend and the browser set those after the
+extras.
+
+| Field | Shape (browser, camelCase; agent, snake_case) | Track |
+|---|---|---|
+| `page.shop` | `page` is `{productId}` or `{shop: {q, category, medium, sellerId, minPrice, maxPrice, sort}}`, exactly one | planned: filter-shop |
+| `taste` | `{liked[], passed[]}`, at most 12 ids each | planned: taste-colour |
+| `colour` | `{hex, name}` | planned: taste-colour |
+
+### Turn parts
+
+A feature that adds a block does not edit the turn. It adds a module to
+`app/agent/turn_parts/` with any of `before(context, focus_note)` (a note after the focus note,
+extra run config, state for later), `after(turn)` (change the reply, products or chips, set
+`turn.blocks[type]`, add history notes and log counts) and `prompt_section()` (a section placed
+just before "## SUGGESTION CHIPS"; it is called on every model call, so it must be cheap and
+pure, with no I/O). They run only with `CHAT_BLOCKS_ENABLED`, in `(ORDER_HINT, name)` order;
+one that raises, or that fails to import, is logged by name and skipped. An `after` that raises
+or leaves the turn malformed (an unknown block key, a block whose `type` is not its key, a
+non-text reply, products without a list of items, chips that are not a list, a count that is
+not an int) has its changes undone. Blocks leave in
+`BLOCK_ORDER`: room, preview, gallery, taste_deck, taste, colour, compare, products,
+page_action, commission, chips, choices. Its tools go in a module of `app/agent/tools/` with
+`tools()`, `STEP_LABELS` and `SELF_REPORTING` (`tools/_extra.py` finds them). The backend
+registers a sanitiser in `src/modules/chat/blocks/`, the frontend a parser in
+`src/api/replyParts/` and a view in `src/components/chatParts/`.
 
 ## Acting outside the chat window
 

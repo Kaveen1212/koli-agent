@@ -235,6 +235,23 @@ class TurnTracker(BaseCallbackHandler):
         record_gemini_error("chat", getattr(error, "code", None))
 
     # completion
+    _CORE_BLOCKS = ("products", "chips", "room", "preview")
+
+    def _block_counts(self) -> dict:
+        """The 4 core block counts, always, then any other block count that is non-zero
+        (turn parts add their own keys). Counts only, never names."""
+        counts = {k: int(self.blocks.get(k, 0)) for k in self._CORE_BLOCKS}
+        for key, value in self.blocks.items():
+            if key in counts or not isinstance(key, str):
+                continue
+            try:
+                value = int(value or 0)
+            except (TypeError, ValueError):
+                continue    # a part's bad count never breaks the turn line
+            if value:
+                counts[key] = value
+        return counts
+
     def finish(self, status: str, error: Optional[BaseException] = None) -> dict:
         elapsed = time.monotonic() - self.started
         record_latency(elapsed)
@@ -255,8 +272,7 @@ class TurnTracker(BaseCallbackHandler):
                        "total": self.input_tokens + self.output_tokens},
             "hasImage": self.has_image,
             "recoveredEmptyReply": self.recovered_empty_reply,
-            "blocks": {k: int(self.blocks.get(k, 0))
-                       for k in ("products", "chips", "room", "preview")},
+            "blocks": self._block_counts(),
         }
         if error is not None:
             entry["errorType"] = type(error).__name__  # never the message: it may echo input

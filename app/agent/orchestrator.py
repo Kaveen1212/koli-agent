@@ -20,6 +20,8 @@ from app.agent.focus import focus_note, load_focus, viewing_note, with_viewing_n
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
 from app.agent.steps import StepEmitter, TurnCancelled
 from app.agent.tools import TOOLS
+from app.agent.turn_parts import (Turn, ordered_blocks, prompt_sections, run_after,
+                                  run_before)
 from app.agent.tools._identity import signed_in_user_id
 from app.config import (GEMINI_API_KEY, AGENT_MODEL, MAX_HISTORY_TURNS, CHAT_BLOCKS_ENABLED,
                         PREVIEW_SOURCE)
@@ -98,9 +100,21 @@ def _trim_history(history: list) -> list:
     return trimmed
 
 
+_CHIPS_HEADING = "## SUGGESTION CHIPS"
+
+
 def system_prompt() -> str:
-    """CHAT_BLOCKS_ENABLED picks the prompt that leaves the showing to the cards."""
-    return SYSTEM_PROMPT_BLOCKS if CHAT_BLOCKS_ENABLED else SYSTEM_PROMPT
+    """CHAT_BLOCKS_ENABLED picks the prompt that leaves the showing to the cards. With
+    blocks on, the turn parts' prompt sections go just before the chips section."""
+    if not CHAT_BLOCKS_ENABLED:
+        return SYSTEM_PROMPT
+    sections = prompt_sections()
+    if not sections:
+        return SYSTEM_PROMPT_BLOCKS
+    if _CHIPS_HEADING not in SYSTEM_PROMPT_BLOCKS:
+        raise ValueError(f"SYSTEM_PROMPT_BLOCKS no longer contains: {_CHIPS_HEADING!r}")
+    return SYSTEM_PROMPT_BLOCKS.replace(
+        _CHIPS_HEADING, "\n\n".join(sections) + "\n\n" + _CHIPS_HEADING, 1)
 
 
 def _system_messages(note: str | None) -> list:
@@ -223,7 +237,8 @@ _PHOTO_PREFIXES = ("http://", "https://", "/uploads/")
 def process_message(user_id: str, message: str, image_url: str = None,
                     request_id: str | None = None,
                     focus_id: str | None = None, on_step=None,
-                    cancel: threading.Event | None = None) -> AgentResponse:
+                    cancel: threading.Event | None = None,
+                    context: dict | None = None) -> AgentResponse:
     """One chat turn: {"response": text, "blocks": [...]} (blocks is [] unless
     CHAT_BLOCKS_ENABLED). Emits exactly one JSON log line (observability.TurnTracker)
     whether it succeeds or raises; the line carries no message text or raw ids.
@@ -233,6 +248,9 @@ def process_message(user_id: str, message: str, image_url: str = None,
     Stream route only: `on_step(row)` gets each progress row (app/agent/steps.py), and
     once `cancel` is set the turn raises TurnCancelled before its next model or tool
     call, saves no history and logs status "cancelled". Without them nothing changes.
+
+    `context` holds the request's extra fields for the turn parts (app/agent/turn_parts),
+    or None.
     """
     tracker = TurnTracker(request_id or request_id_from(None), user_id,
                           has_image=bool(image_url))
@@ -241,7 +259,10 @@ def process_message(user_id: str, message: str, image_url: str = None,
         steps = StepEmitter(on_step, cancel, has_photo=bool(
             image_url and image_url.startswith(_PHOTO_PREFIXES)))
     try:
-        out = _run_turn(user_id, message, image_url, tracker, steps, focus_id=focus_id)
+        # `context` only when there is one, so the turn's call is unchanged without it.
+        extra = {"context": context} if context else {}
+        out = _run_turn(user_id, message, image_url, tracker, steps, focus_id=focus_id,
+                        **extra)
     except TurnCancelled:
         tracker.finish("cancelled")
         raise
@@ -275,12 +296,20 @@ def _prefetch_measurement(config: dict, image_url: str) -> None:
 
 def _run_turn(user_id: str, message: str, image_url: str | None,
               tracker: TurnTracker, steps: StepEmitter | None = None,
-              focus_id: str | None = None) -> AgentResponse:
+              focus_id: str | None = None, context: dict | None = None) -> AgentResponse:
+    context = context or {}
     history = _load_history(user_id)
     # The work whose page is open: facts from the backend, never from the request.
     # None for no page, an unknown or unpublished work, or a backend that is down.
     focus = load_focus(focus_id)
     note = focus_note(focus) if focus else None
+    # Turn parts (blocks on only): their notes follow the focus note, their configurable
+    # joins the run config (never replacing user_id or focus_note), their state the Turn.
+    part_config, part_state = {}, {}
+    if CHAT_BLOCKS_ENABLED:
+        part_notes, part_config, part_state = run_before(context, note)
+        if part_notes:
+            note = "\n\n".join([n for n in (note, *part_notes) if n])
 
     # The backend sends its own uploads as "/uploads/..." paths.
     if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
@@ -306,6 +335,8 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     callbacks = [tracker] + ([steps] if steps is not None else [])
     config = {"configurable": {"user_id": user_id, "focus_note": note},
               "callbacks": callbacks}
+    for key, value in part_config.items():
+        config["configurable"].setdefault(key, value)
     if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
         _prefetch_measurement(config, image_url)
     result = graph.invoke({"messages": history}, config=config)
@@ -325,25 +356,34 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     saved, blocks = reply, []
     if CHAT_BLOCKS_ENABLED:
         results = turn_tool_messages(result["messages"], user_msg.id)
+        own_images = own_image_urls(result["messages"])
         room = room_block(results)
-        preview = preview_block(results, own_image_urls(result["messages"]))
+        preview = preview_block(results, own_images)
         products = products_block(results, exclude_id=focus_id)
+        turn = Turn(results=results, reply=reply, products=products, chips=chips,
+                    earlier=history[:user_idx], has_image=bool(image_url),
+                    focus_id=focus_id, context=context, own_images=own_images,
+                    blocks={k: b for k, b in (("room", room), ("preview", preview)) if b},
+                    state=part_state)
+        run_after(turn)
+        reply, products, chips = turn.reply, turn.products, turn.chips
+        room, preview = turn.blocks.get("room"), turn.blocks.get("preview")
         # The cards show the pieces and the bubble is plain text, so list items that
         # name a card are dropped and markdown is stripped. Saved history gets the same.
         if products:
             reply = drop_card_list(reply, [i["title"] for i in products["items"]])
         reply = plain_text(reply) or reply
         saved = reply
-        blocks = [b for b in (room, preview, products) if b]
-        if chips:
-            blocks.append({"type": "chips", "items": chips})
-        tracker.blocks = {"products": len(products["items"]) if products else 0,
+        blocks = ordered_blocks(turn)
+        # The parts' counts first, so they never overwrite the 4 core counts.
+        tracker.blocks = {**turn.counts,
+                          "products": len(products["items"]) if products else 0,
                           "chips": len(chips), "room": int(bool(room)),
                           "preview": int(bool(preview))}
         # History keeps the text the customer saw, plus what the blocks showed,
         # so "the second one" still resolves next turn. Blocks are not stored.
         notes = [n for n in (room and room_note(room), preview and preview_note(preview),
-                             products and cards_note(products)) if n]
+                             products and cards_note(products), *turn.notes) if n]
         if notes:
             saved = "\n\n".join([reply, *notes])
     # Like the cards note on the reply: later turns can still tell which work was open.

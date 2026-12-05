@@ -18,6 +18,7 @@ The emitter also holds the turn's cancel flag: once it is set, the next model ca
 call raises TurnCancelled before it starts, so nothing more is paid for. Apart from that it
 never raises: progress reporting must not break a tool or the turn.
 """
+import functools
 import json
 import logging
 import threading
@@ -47,6 +48,16 @@ TOOL_LABELS = {
 }
 # Tools that report their own rows (ToolSteps), so the emitter opens none for them.
 SELF_REPORTING = frozenset({"search_art", "visualize_on_wall", "stage_decor"})
+
+
+@functools.lru_cache(maxsize=1)
+def _tool_labels() -> tuple[dict, frozenset]:
+    """TOOL_LABELS and SELF_REPORTING plus the feature tool modules' own (tools/_extra.py);
+    a core label always wins. Imported here, on first use, because tool modules import
+    ToolSteps from this module."""
+    from app.agent.tools import _extra
+    return ({**_extra.step_labels(), **TOOL_LABELS},
+            SELF_REPORTING | frozenset(_extra.self_reporting()))
 
 # visualize_on_wall's rows, one per MeasuredPreview sub-step (see measured_preview._step).
 WALL_SUBSTEPS = {
@@ -184,10 +195,11 @@ class StepEmitter(BaseCallbackHandler):
         self.check_cancel()
         try:
             name = (serialized or {}).get("name") or kwargs.get("name") or ""
+            labels, self_reporting = _tool_labels()
             with self._lock:
                 self._tools[run_id] = name
-                label = TOOL_LABELS.get(name)
-                if label and name not in SELF_REPORTING:
+                label = labels.get(name)
+                if label and name not in self_reporting:
                     self._open_row(run_id, label)
         except Exception:
             logger.debug("step emitter failed", exc_info=True)

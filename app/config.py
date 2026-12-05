@@ -101,6 +101,13 @@ MAX_GLOBAL_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GLOBAL_GENERATIONS_PER_
 # Off = today's prompt and `blocks: []`. Kill switch for the feature.
 CHAT_BLOCKS_ENABLED: bool = os.getenv("CHAT_BLOCKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 
+
+def env_flag(name: str, default: bool = False) -> bool:
+    """An on/off env var, parsed like CHAT_BLOCKS_ENABLED. Feature tracks define their
+    flags with it in their own modules, so config.py is not a shared edit."""
+    return os.getenv(name, "true" if default else "false").strip().lower() in (
+        "1", "true", "yes", "on")
+
 # Where wall previews are rendered (visualization_service.preview_source).
 # "measured" (default) measures the room and pastes the artwork at its real size, and falls
 # back to "gemini" (a Gemini image edit) when it cannot. A real-time AR source plugs in later.

@@ -86,7 +86,9 @@ login, rate limits and quotas live.
    `visualize_on_wall` or `stage_decor`; `before_url` only if the room photo is an image part
    of a user message in this chat), product cards from `search_art`, `similar_to`,
    `filter_by_category` and `find_artwork_by_title` (dedupe by id, the open work left out,
-   at most 5), then chips (at most 3). The saved
+   at most 5), then chips (at most 3). Turn parts (`app/agent/turn_parts/`) may change the
+   reply, cards and chips and add their own blocks; the full order is `BLOCK_ORDER` in
+   `app/agent/turn_parts/__init__.py`, and the core four keep their relative order. The saved
    assistant message gets notes such as `[Shown room: ...]`, `[Shown as wall preview: <id>]`
    and `[Shown as cards: id "title"; ...]` so the next turn can refer to them; blocks
    themselves are not stored. The reply text is made plain text (markdown stripped) and,
@@ -150,7 +152,9 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
 | `app/agent/blocks.py` | Reply blocks (room, preview, cards, chips) built from this turn's tool results |
 | `app/agent/focus.py` | The work whose page is open: facts from the backend, the per-turn note, the `[Viewing]` history note |
-| `app/agent/tools/` | The 8 tools the model can call; `_identity.py` reads who is asking |
+| `app/agent/turn_parts/` | Per-feature turn hooks (`before`, `after`, `prompt_section`), `Turn` and `BLOCK_ORDER`; empty until a feature adds a module |
+| `app/agent/tools/` | The 8 core tools the model can call; `_identity.py` reads who is asking |
+| `app/agent/tools/_extra.py` | Finds feature tool modules: their `tools()`, `STEP_LABELS` and `SELF_REPORTING` |
 | `app/services/` | The real work: search, embeddings, Gemini image calls, storage, indexer, safe fetch |
 | `app/models/` | SQLAlchemy models for the `agent` schema (Alembic migrations in `migrations/`) |
 | `app/worker/` | RQ job for async visualizations (not deployed) |
@@ -180,6 +184,17 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `analyze_room(room_image_url)` | Wall colour, light, style | Gemini vision (`image_service`) |
 | `visualize_on_wall(room_image_url, artwork_id, placement)` | Artwork composited onto wall photo | `visualization_service.visualize_now` |
 | `stage_decor(surface_image_url, decor_item_id, placement)` | Décor item onto a table/shelf photo | same, `gen_type="decor"` |
+| `filter_shop` | Planned: filter-shop. Filters the shop page (`page_action` block) | |
+| `ask_choices` | Planned: choices-compare. Asks the shopper to pick (`choices` block) | |
+| `compare_works` | Planned: choices-compare. Compares two or three works (`compare` block) | |
+| `taste_deck` | Planned: taste-colour. Pairs of works to pick between (`taste_deck` block) | |
+| `hang_gallery_wall` | Planned: wall-true-size. Several works on one wall (`gallery` block) | |
+| `draft_commission` | Planned: commission. A commission brief for an artist (`commission` block) | |
+
+Feature tools live in their own modules of `app/agent/tools/`, each exporting `tools()`
+(empty while its flag is off), `STEP_LABELS` and `SELF_REPORTING`. `tools/_extra.py` finds
+every module that is not a core one (artwork, room, visualize, decor) or private (`_`), and
+`TOOLS` is the 8 core tools plus theirs.
 
 Tools return dicts. Failures are returned as `{"error": ...}` (not raised) so the model can
 explain them. Empty results return a `note` telling the model what to say.
@@ -297,7 +312,8 @@ explain them. Empty results return a `note` telling the model what to say.
 
 - One JSON line per turn on logger `koli.turn` (status `ok`, `error` or `cancelled`): `requestId`, hashed user, `latencyMs`,
   `toolCalls` (name, ms, status), tokens, `hasImage`, `recoveredEmptyReply`, `blocks`
-  (`{"products": n, "chips": n, "room": 0|1, "preview": 0|1}`, counts only). Never message text or card titles.
+  (`{"products": n, "chips": n, "room": 0|1, "preview": 0|1}` always, plus a turn part's own
+  count key only when it is non-zero; counts only). Never message text or card titles.
 - `GET /metrics` (Prometheus) only when `METRICS_TOKEN` is set, with a Bearer token.
 - `X-Request-ID` from the backend is reused, so one id follows a turn across both services.
 - LangSmith tracing when `LANGCHAIN_TRACING_V2=true`.
@@ -324,3 +340,21 @@ explain them. Empty results return a `note` telling the model what to say.
 | Structured replies (cards, previews, chips) | Collect `ToolMessage` results in `_run_turn`, return `blocks` next to `response` | Pass `blocks` through in `chat.service.ts` | Render blocks in `ChatPanel.tsx` `Bubble` |
 | Streaming progress | Rows in `app/agent/steps.py`; route `/agent/message/stream` | Proxy SSE as `/v1/chat/stream` | Read the stream in `chatApi` |
 | New tool | New file in `app/agent/tools/`, add to `TOOLS`, document in `prompts.py`, test in `tests/test_tools.py` | Only if it needs new product data (`/internal/*`) | Only if it returns a new block type |
+
+## Interactive features
+
+Each feature track adds its own modules (a turn part in `app/agent/turn_parts/`, tools in
+`app/agent/tools/`, its flags with `env_flag()` in its own module) and fills in only its own
+subsection here. Every block feature also needs `CHAT_BLOCKS_ENABLED`.
+
+### stop
+
+### filter-shop
+
+### choices-compare
+
+### taste-colour
+
+### wall-true-size
+
+### commission

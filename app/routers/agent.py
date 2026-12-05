@@ -43,6 +43,53 @@ class AgentRequest(BaseModel):
     image_url: Optional[str] = Field(default=None, max_length=1000)
     page:      Optional[PageContext] = None
 
+    # Planned request fields, one line per track: an Optional field with bounds. extra is
+    # "forbid", so this field must be live here before the backend sends it (see
+    # _turn_kwargs and docs/INTERACTIVE_UI.md "Request: planned fields").
+    # stop: (none planned)
+
+    # filter-shop: `shop` goes on PageContext
+
+    # choices-compare: (none planned)
+
+    # taste-colour: taste, colour
+
+    # wall-true-size: (none planned)
+
+    # commission: (none planned)
+
+
+def _turn_kwargs(body: AgentRequest) -> dict:
+    """The keyword arguments both routes pass to process_message for this body.
+    `context` (the request's extra fields, for app/agent/turn_parts) only when non-empty,
+    so a plain body makes exactly the call it made before.
+
+    A new request field takes four edits, one per spot, each in its track's own line:
+      1. backend SendChatDto, with validators (whitelist + forbidNonWhitelisted);
+      2. backend agentExtras (src/modules/chat/chat-agent-extras.ts);
+      3. here, an AgentRequest (or PageContext) field with bounds (extra is "forbid");
+      4. here, one `ctx` line below, keyed by that field's name.
+    Deploy order: agent, then backend, then frontend, each feature flag off until all three
+    are live. Out of order, every chat turn fails (422 here, 400 at the backend)."""
+    ctx: dict = {}
+    # tracks add their request fields here, one line each
+    # stop: (none planned)
+
+    # filter-shop: shop (from page.shop)
+
+    # choices-compare: (none planned)
+
+    # taste-colour: taste, colour
+
+    # wall-true-size: (none planned)
+
+    # commission: (none planned)
+
+    kwargs: dict = {"focus_id": body.page.product_id if body.page else None}
+    if ctx:
+        kwargs["context"] = ctx
+    return kwargs
+
 
 def _require_service_token(token: Optional[str]) -> None:
     """Only the koli-ART backend may drive the agent.
@@ -82,7 +129,7 @@ async def send_message(
         request.message,
         request.image_url,
         request_id,
-        focus_id=request.page.product_id if request.page else None,
+        **_turn_kwargs(request),
     )
 
 
@@ -127,7 +174,7 @@ async def _turn_frames(body: AgentRequest, request_id: str,
         final = _ERROR_FRAME
         try:
             out = process_message(body.user_id, body.message, body.image_url, request_id,
-                                  focus_id=body.page.product_id if body.page else None,
+                                  **_turn_kwargs(body),
                                   on_step=lambda row: put(_frame(row)), cancel=cancel)
             final = _frame({"type": "done", "response": out["response"],
                             "blocks": out["blocks"]})
