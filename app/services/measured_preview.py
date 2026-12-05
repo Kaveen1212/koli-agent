@@ -16,7 +16,7 @@ import statistics
 import threading
 from collections import OrderedDict
 
-from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 from google.genai import types
 
 from app.config import (MEASURE_MODEL, MEASURED_RELIGHT, IMAGE_MODEL, MEASURE_COST,
@@ -30,6 +30,11 @@ logger = logging.getLogger(__name__)
 MAX_ROOM_PX = 1600
 MAX_ART_PX = 2400
 MAX_PIXELS = 40_000_000
+MIN_LINE_FRACTION = 0.25
+MAX_LINES = 4
+DEFAULT_F35 = 26.0
+PARALLEL_LIMIT = 40  # |vp_x - W/2| beyond this many image widths counts as parallel
+VP_NEAR_ART = 1.5    # a VP within this many art widths of the art centre: treat as frontal
 HINT_MAX_CHARS = 120
 MIN_SPAN_FRACTION = 0.12
 MIN_CONFIDENCE = 0.5
@@ -48,6 +53,9 @@ Return JSON only:
  "wall": {"top_y": y where the main wall meets the ceiling, at center_x,
           "bottom_y": y where the main wall meets the FLOOR at center_x. If furniture hides it, estimate where the floor line runs behind the furniture (follow the visible floor/wall junction at the sides); never use the top of furniture,
           "left_x": left edge of the main wall, "right_x": right edge of the main wall},
+ "horizontal_lines": [   // 2 to 4 VISIBLE straight edges ON the main wall that are horizontal in reality: wall/ceiling junction, top edge of a ledge, wainscot, headboard panel or shelf, visible wall/floor junction. Each must be clearly visible along its length (never guessed behind furniture) and span at least a quarter of the image width.
+   {"label": "...", "a": [x, y], "b": [x, y]}
+ ],
  "center_x": x for the centre of a single artwork hung on that wall: centred over the main furniture if any, but shifted if needed so a 1 m wide artwork there would not overlap lamps, sconces, shelves, windows, or any object in front of the wall,
  "furniture_top_y": y of the HIGHEST top edge of whatever is directly under the art position on that wall (headboard, wall ledge, wainscot or panelling top, sofa back, console), so the art never overlaps a ledge; or null if nothing is there,
  "references": [
@@ -117,6 +125,19 @@ def parse_measurement(raw, width: int, height: int) -> dict | None:
     if not isinstance(refs, list):
         return None
 
+    lines = []
+    raw_lines = data.get("horizontal_lines")
+    for ln in raw_lines if isinstance(raw_lines, list) else []:
+        a, b = _point(ln.get("a")) if isinstance(ln, dict) else None, \
+            _point(ln.get("b")) if isinstance(ln, dict) else None
+        if a is None or b is None:
+            continue
+        if math.hypot((a[0] - b[0]) * width / 1000, (a[1] - b[1]) * height / 1000) \
+                < MIN_LINE_FRACTION * width:
+            continue
+        lines.append((a, b))
+    lines = lines[:MAX_LINES]
+
     ppcs = []
     for r in refs:
         if not isinstance(r, dict) or r.get("axis") not in ("horizontal", "vertical"):
@@ -141,7 +162,7 @@ def parse_measurement(raw, width: int, height: int) -> dict | None:
     if ppc <= 0:
         return None
     return {"px_per_cm": ppc, "center_x": center_x, "furniture_top_y": furniture,
-            "wall": wall, "image_size": [width, height]}
+            "wall": wall, "image_size": [width, height], "horizontal_lines": lines}
 
 
 def measure_wall(room_jpeg: bytes, placement_hint: str) -> dict | None:
@@ -188,16 +209,78 @@ def _fit_to_aspect(art: Image.Image, w_cm: float, h_cm: float) -> Image.Image:
     return art.crop((0, top, aw, top + new_h))
 
 
-def place_artwork(room: Image.Image, art: Image.Image, width_cm: float, height_cm: float,
-                  framing: str | None, m: dict) -> tuple[Image.Image, tuple[int, int, int, int]]:
-    """Paste `art` at width_cm x height_cm using measurement `m`.
-    Returns (image, (x0, y0, w, h)) with the rect of the artwork in pixels.
-    Raises ValueError if the artwork would not fit in the photo at that scale.
+def vanishing_point(lines) -> tuple[float, float] | None:
+    """Least-squares intersection of image lines ((x1, y1), (x2, y2)); None when they are
+    (nearly) parallel or degenerate.
     """
-    room = room.convert("RGB")
-    W, H = room.size
+    rows = []
+    for (x1, y1), (x2, y2) in lines:
+        nx, ny = y2 - y1, x1 - x2
+        n = math.hypot(nx, ny)
+        if n < 1e-9:
+            continue
+        nx, ny = nx / n, ny / n
+        rows.append((nx, ny, nx * x1 + ny * y1))
+    if len(rows) < 2:
+        return None
+    a11 = sum(r[0] * r[0] for r in rows)
+    a12 = sum(r[0] * r[1] for r in rows)
+    a22 = sum(r[1] * r[1] for r in rows)
+    b1 = sum(r[0] * r[2] for r in rows)
+    b2 = sum(r[1] * r[2] for r in rows)
+    det = a11 * a22 - a12 * a12
+    if abs(det) < 1e-4:
+        return None
+    return (b1 * a22 - b2 * a12) / det, (a11 * b2 - a12 * b1) / det
+
+
+def _solve(M: list[list[float]], v: list[float]) -> list[float]:
+    """Gaussian elimination with pivoting, n x n."""
+    n = len(v)
+    M = [row[:] + [v[i]] for i, row in enumerate(M)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        M[c], M[p] = M[p], M[c]
+        if abs(M[c][c]) < 1e-12:
+            raise ValueError("singular system")
+        for r in range(n):
+            if r != c:
+                if abs(M[c][c]) < 1e-12:
+                    raise ValueError("singular system")
+                f = M[r][c] / M[c][c]
+                M[r] = [a - f * b for a, b in zip(M[r], M[c])]
+    if any(abs(M[i][i]) < 1e-12 for i in range(n)):
+        raise ValueError("singular system")
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+def perspective_coeffs(dst, src) -> list[float]:
+    """PIL Image.PERSPECTIVE coefficients mapping output points `dst` to input points `src`."""
+    M, v = [], []
+    for (x, y), (u, w) in zip(dst, src):
+        M.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        v.append(u)
+        M.append([0, 0, 0, x, y, 1, -w * x, -w * y])
+        v.append(w)
+    return _solve(M, v)
+
+
+def exif_f35(data: bytes) -> float:
+    """The photo's 35 mm-equivalent focal length (EXIF 0xA405) when 10-200, else 26."""
+    try:
+        exif = Image.open(io.BytesIO(data)).getexif()
+        val = exif.get_ifd(0x8769).get(0xA405) or exif.get(0xA405)
+        val = float(val)
+        if math.isfinite(val) and 10 <= val <= 200:
+            return val
+    except Exception:
+        pass
+    return DEFAULT_F35
+
+
+def _frontal_quad(m: dict, w_cm: float, h_cm: float, W: int, H: int) -> list[tuple[float, float]]:
     ppc = m["px_per_cm"]
-    aw, ah = round(width_cm * ppc), round(height_cm * ppc)
+    aw, ah = round(w_cm * ppc), round(h_cm * ppc)
     if aw < 1 or ah < 1 or aw > W or ah > H:
         raise ValueError("artwork does not fit the photo at this scale")
     wall = m["wall"]
@@ -205,8 +288,7 @@ def place_artwork(room: Image.Image, art: Image.Image, width_cm: float, height_c
     wt, wb = wall["top_y"] * H / 1000, wall["bottom_y"] * H / 1000
     cx = m["center_x"] * W / 1000
     if m.get("furniture_top_y") is not None:
-        bottom = m["furniture_top_y"] * H / 1000 - GAP_ABOVE_FURNITURE_CM * ppc
-        top = bottom - ah
+        top = m["furniture_top_y"] * H / 1000 - GAP_ABOVE_FURNITURE_CM * ppc - ah
     else:
         top = wb - CENTRE_HEIGHT_CM * ppc - ah / 2
     x0, y0 = cx - aw / 2, top
@@ -216,41 +298,198 @@ def place_artwork(room: Image.Image, art: Image.Image, width_cm: float, height_c
         y0 = _clamp(y0, wt, wb - ah)
     x0 = round(_clamp(x0, 0, W - aw))
     y0 = round(_clamp(y0, 0, H - ah))
+    return [(x0, y0), (x0 + aw, y0), (x0 + aw, y0 + ah), (x0, y0 + ah)]
 
-    art = _fit_to_aspect(art.convert("RGB"), width_cm, height_cm).resize(
-        (aw, ah), Image.LANCZOS)
+
+def _perspective_quad(m: dict, w_cm: float, h_cm: float, W: int, H: int, f35: float):
+    """(quad, near_side) following the wall's perspective, or None when the measurement
+    does not support it (the caller then uses the frontal rectangle).
+    """
+    pts = lambda p: (p[0] * W / 1000, p[1] * H / 1000)  # noqa: E731
+    lines = [(pts(a), pts(b)) for a, b in m.get("horizontal_lines") or []]
+    if len(lines) < 2:
+        return None
+    vp = vanishing_point(lines)
+    if vp is None or abs(vp[0] - W / 2) > PARALLEL_LIMIT * W:
+        return None
+    vx, vy = vp
+    s_ref = m["px_per_cm"]
+    x_ref = m["center_x"] * W / 1000
+    if abs(x_ref - vx) < VP_NEAR_ART * w_cm * s_ref:
+        return None
+    wall = m["wall"]
+    wl, wr = wall["left_x"] * W / 1000, wall["right_x"] * W / 1000
+    wt, wb = wall["top_y"] * H / 1000, wall["bottom_y"] * H / 1000
+    f = f35 / 43.27 * math.hypot(W, H)
+    cx0 = W / 2
+    s = lambda x: s_ref * (x - vx) / (x_ref - vx)  # noqa: E731
+    if m.get("furniture_top_y") is not None:
+        yb_ref = m["furniture_top_y"] * H / 1000 - GAP_ABOVE_FURNITURE_CM * s_ref
+    else:
+        yb_ref = wb - CENTRE_HEIGHT_CM * s_ref + h_cm * s_ref / 2
+
+    def build(xc: float, yb: float):
+        if (xc - vx) * (x_ref - vx) <= 0:
+            return None
+
+        def XZ(x):
+            Z = f / s(x)
+            return (x - cx0) * Z / f, Z
+
+        X0, Z0 = XZ(xc)
+
+        def u(x):
+            X, Z = XZ(x)
+            return math.copysign(math.hypot(X - X0, Z - Z0), x - xc)
+
+        def x_at(target):
+            lo, hi = (xc - 3 * W, xc) if target < 0 else (xc, xc + 3 * W)
+            if vx < xc:
+                lo = max(lo, vx + 1)
+            else:
+                hi = min(hi, vx - 1)
+            if hi <= lo:
+                return None
+            for _ in range(60):
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if u(mid) < target else (lo, mid)
+            x = (lo + hi) / 2
+            return x if abs(u(x) - target) < 0.5 else None
+
+        xl, xr = x_at(-w_cm / 2), x_at(w_cm / 2)
+        if xl is None or xr is None or s(xl) <= 0 or s(xr) <= 0:
+            return None
+        edge_y = lambda y_c, x: vy + (y_c - vy) * (x - vx) / (x_ref - vx)  # noqa: E731
+        yt = yb - h_cm * s_ref
+        return [(xl, edge_y(yt, xl)), (xr, edge_y(yt, xr)),
+                (xr, edge_y(yb, xr)), (xl, edge_y(yb, xl))]
+
+    xc = x_ref
+    quad = None
+    for _ in range(3):
+        quad = build(xc, yb_ref)
+        if quad is None:
+            return None
+        xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+        lo, hi = (wl, wr) if wr - wl >= max(xs) - min(xs) else (0, W)
+        dx = lo - min(xs) if min(xs) < lo else min(hi - max(xs), 0)
+        lo, hi = (wt, wb) if wb - wt >= max(ys) - min(ys) else (0, H)
+        dy = lo - min(ys) if min(ys) < lo else min(hi - max(ys), 0)
+        if abs(dx) < 0.5 and abs(dy) < 0.5:
+            break
+        xc, yb_ref = xc + dx, yb_ref + dy
+    else:
+        quad = build(xc, yb_ref)
+        if quad is None:
+            return None
+    xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+    if min(xs) < 0 or max(xs) > W or min(ys) < 0 or max(ys) > H:
+        return None
+    return quad, ("right" if vx < xc else "left"), (vx, vy, f, s, xc)
+
+
+def wall_quad(m: dict, w_cm: float, h_cm: float, size: tuple[int, int],
+              f35: float = DEFAULT_F35):
+    """Where the artwork's four corners (top-left, top-right, bottom-right, bottom-left)
+    land in the photo, and which side of the canvas the camera sees ("left", "right" or
+    None for a frontal wall). The wall is frontal, a flat rectangle at w x h cm times
+    px_per_cm, when the measurement has fewer than two horizontal lines, the lines are
+    near-parallel, the vanishing point is too close to the art, or the geometry is unusable.
+    Raises ValueError if a frontal artwork would not fit the photo.
+    """
+    W, H = size
+    res = _perspective_quad(m, w_cm, h_cm, W, H, f35)
+    if res is not None:
+        return res[0], res[1]
+    return _frontal_quad(m, w_cm, h_cm, W, H), None
+
+
+def _dist(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def place_artwork(room: Image.Image, art: Image.Image, width_cm: float, height_cm: float,
+                  framing: str | None, m: dict, f35: float = DEFAULT_F35,
+                  ) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """Paste `art` at width_cm x height_cm using measurement `m`, warped to the wall's
+    perspective when the measurement supports it. Returns (image, (x0, y0, w, h)) with the
+    bounding box of the artwork in pixels.
+    Raises ValueError if the artwork would not fit in the photo at that scale.
+    """
+    room = room.convert("RGB")
+    W, H = room.size
+    ppc = m["px_per_cm"]
+    res = _perspective_quad(m, width_cm, height_cm, W, H, f35)
+    if res is not None:
+        quad, near_side, (vx, vy, f, s, _xc) = res
+    else:
+        quad, near_side = _frontal_quad(m, width_cm, height_cm, W, H), None
+        vx = vy = f = s = None
+    xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+    bb = [max(0, math.floor(min(xs))), max(0, math.floor(min(ys))),
+          min(W, math.ceil(max(xs))), min(H, math.ceil(max(ys)))]
+    if bb[2] <= bb[0] or bb[3] <= bb[1]:
+        raise ValueError("artwork lies outside the photo")
+    rect = (bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1])
+    logger.info("measured quad %s side=%s", [(round(x), round(y)) for x, y in quad], near_side)
+
+    art = _fit_to_aspect(art.convert("RGB"), width_cm, height_cm)
+    sw = max(2, min(4096, round(max(_dist(quad[0], quad[1]), _dist(quad[3], quad[2])))))
+    sh_ = max(2, min(4096, round(max(_dist(quad[0], quad[3]), _dist(quad[1], quad[2])))))
+    art = art.resize((sw, sh_), Image.LANCZOS)
+    coeffs = perspective_coeffs(quad, [(0, 0), (sw, 0), (sw, sh_), (0, sh_)])
+    warped = art.transform((W, H), Image.PERSPECTIVE, coeffs, Image.BICUBIC)
+    mask = Image.new("L", (2 * W, 2 * H), 0)
+    ImageDraw.Draw(mask).polygon([(2 * x, 2 * y) for x, y in quad], fill=255)
+    mask = mask.resize((W, H), Image.LANCZOS)
+    if mask.getbbox() is None:
+        raise ValueError("artwork lies outside the photo")
 
     # light: the wall's own brightness pattern under the art multiplies the art
-    wall_l = room.crop((x0, y0, x0 + aw, y0 + ah)).convert("L").filter(
-        ImageFilter.GaussianBlur(max(aw, ah) / 3))
-    wmean = max(ImageStat.Stat(wall_l).mean[0], 1.0)
+    blur = max(rect[2], rect[3]) / 3
+    pad = math.ceil(3 * blur)
+    pb = (max(0, bb[0] - pad), max(0, bb[1] - pad), min(W, bb[2] + pad), min(H, bb[3] + pad))
+    wall_l = room.crop(pb).convert("L").filter(ImageFilter.GaussianBlur(blur))
+    inner = (bb[0] - pb[0], bb[1] - pb[1], bb[2] - pb[0], bb[3] - pb[1])
+    wmean = max(ImageStat.Stat(wall_l.crop(inner)).mean[0], 1.0)
     gain = min(1.0, max(0.5, wmean / 205))
-    shade = wall_l.point(lambda v: max(0, min(255, int(255 * gain * min(1.25, max(0.75, v / wmean))))))
-    art = ImageChops.multiply(art, Image.merge("RGB", [shade] * 3))
+    shade_part = wall_l.point(
+        lambda v: max(0, min(255, int(255 * gain * min(1.25, max(0.75, v / wmean))))))
+    shade = Image.new("L", (W, H), int(255 * gain))
+    shade.paste(shade_part, pb[:2])
+    warped = ImageChops.multiply(warped, Image.merge("RGB", [shade] * 3)).filter(
+        ImageFilter.GaussianBlur(0.4))
 
-    # soft contact shadow
-    pad = max(1, round(3 * ppc))
-    sh = Image.new("L", (aw + 4 * pad, ah + 4 * pad), 0)
-    sh.paste(150, (2 * pad, 2 * pad, 2 * pad + aw, 2 * pad + ah))
-    sh = sh.filter(ImageFilter.GaussianBlur(pad))
+    # soft contact shadow, from the quad
     placed = room.copy()
-    placed.paste(Image.new("RGB", sh.size, (0, 0, 0)),
-                 (x0 - 2 * pad + round(0.6 * ppc), y0 - 2 * pad + round(1.2 * ppc)),
-                 sh.point(lambda v: int(v * 0.45)))
+    shadow = mask.filter(ImageFilter.GaussianBlur(max(1.0, 3 * ppc))).point(
+        lambda v: int(v * 0.40))
+    shadow = shadow.transform((W, H), Image.AFFINE, (1, 0, -0.6 * ppc, 0, 1, -1.2 * ppc))
+    placed.paste((0, 0, 0), (0, 0, W, H), shadow)
 
-    art = art.filter(ImageFilter.GaussianBlur(0.4))
-    placed.paste(art, (x0, y0))
     if framing != "FRAMED":
-        # visible side of a ~3 cm deep stretcher, foreshortened
-        edge = max(2, round(0.9 * ppc))
-        if cx < W / 2:
-            side = art.crop((0, 0, 1, ah)).resize((edge, ah))
-            pos = (x0 - edge, y0)
+        # visible side of a ~3 cm deep stretcher, on the side nearer the camera
+        col = tuple(int(c * 0.55) for c in ImageStat.Stat(
+            warped.crop(bb), mask.crop(bb)).mean)
+        if near_side is None:
+            edge = max(2, round(0.9 * ppc))
+            if m["center_x"] * W / 1000 < W / 2:
+                side = [(quad[0][0] - edge, quad[0][1]), quad[0], quad[3],
+                        (quad[3][0] - edge, quad[3][1])]
+            else:
+                side = [quad[1], (quad[1][0] + edge, quad[1][1]),
+                        (quad[2][0] + edge, quad[2][1]), quad[2]]
         else:
-            side = art.crop((aw - 1, 0, aw, ah)).resize((edge, ah))
-            pos = (x0 + aw, y0)
-        placed.paste(side.point(lambda v: int(v * 0.62)), pos)
-    return placed, (x0, y0, aw, ah)
+            right = near_side == "right"
+            x_near = quad[1][0] if right else quad[0][0]
+            d = max(1.5, 3 * s(x_near) * min(1.0, f / max(abs(vx - W / 2), 1e-6)))
+            sign = 1 if right else -1
+            top, bot = (quad[1], quad[2]) if right else (quad[0], quad[3])
+            shift = lambda p: (p[0] + sign * d, p[1] + sign * d * (p[1] - vy) / (p[0] - vx))  # noqa: E731
+            side = [top, shift(top), shift(bot), bot]
+        ImageDraw.Draw(placed).polygon(side, fill=col)
+    placed.paste(warped, (0, 0), mask)
+    return placed, rect
 
 
 # ── relight (optional) ───────────────────────────────────────────────────────
@@ -432,8 +671,8 @@ class MeasuredPreview:
                                       vision_call=True, **kw)
             _cache.put(key, m)
         try:
-            placed, rect = place_artwork(room, art, w, h, framing, m)
-        except ValueError:
+            placed, rect = place_artwork(room, art, w, h, framing, m, exif_f35(room_bytes))
+        except (ValueError, ArithmeticError):
             return self._delegate("does_not_fit", room_url, artwork_url, placement,
                                   vision_call=cost > 0, **kw)
         if MEASURED_RELIGHT:

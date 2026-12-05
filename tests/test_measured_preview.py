@@ -453,3 +453,188 @@ def test_cache_threads():
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert not errors and len(cache._items) <= 8
+
+
+# ── perspective ──
+
+def _line_through(vp, x1, y1, x2):
+    """A line from (x1, y1) heading to vp, ending at x = x2."""
+    t = (x2 - x1) / (vp[0] - x1)
+    return ((x1, y1), (x2, y1 + t * (vp[1] - y1)))
+
+
+def _lines_to(vp):
+    # normalised 0-1000 line endpoints on W x H, for a vanishing point given in px
+    out = []
+    for y1 in (100, 400, 700):
+        (xa, ya), (xb, yb) = _line_through(vp, 100, y1, 600)
+        out.append(((xa * 1000 / W, ya * 1000 / H), (xb * 1000 / W, yb * 1000 / H)))
+    return out
+
+
+def test_vanishing_point_from_known_lines():
+    vp = (-1500.0, 800.0)
+    lines = [_line_through(vp, 100, y, 700) for y in (100, 300, 500)]
+    got = mp.vanishing_point(lines)
+    assert got == pytest.approx(vp, abs=1e-6)
+
+
+def test_parallel_lines_have_no_vp():
+    assert mp.vanishing_point([((0, 100), (500, 100)), ((0, 300), (500, 300))]) is None
+    assert mp.vanishing_point([((0, 100), (500, 100))]) is None
+
+
+def test_perspective_coeffs_map_corners():
+    quad = [(120, 80), (420, 130), (410, 380), (110, 400)]
+    src = [(0, 0), (300, 0), (300, 400), (0, 400)]
+    c = mp.perspective_coeffs(quad, src)
+    for (x, y), (u, v) in zip(quad, src):
+        d = c[6] * x + c[7] * y + 1
+        assert (c[0] * x + c[1] * y + c[2]) / d == pytest.approx(u, abs=0.5)
+        assert (c[3] * x + c[4] * y + c[5]) / d == pytest.approx(v, abs=0.5)
+
+
+def test_frontal_when_no_or_few_lines():
+    for lines in (None, [], _lines_to((-1500, 800))[:1]):
+        m = dict(M, horizontal_lines=lines) if lines is not None else M
+        quad, side = mp.wall_quad(m, 60, 80, (W, H))
+        assert side is None
+        (x0, y0), (x1, _), (_, y2), _ = quad
+        assert (x1 - x0, y2 - y0) == (150, 200)
+        assert y2 == pytest.approx(600 * H / 1000 - 22 * 2.5, abs=1)
+        assert (x0 + x1) / 2 == pytest.approx(500, abs=1)
+
+
+def test_near_parallel_and_degenerate_vp_are_frontal():
+    flat = [((0.0, 100.0), (600.0, 101.0)), ((0.0, 500.0), (600.0, 500.5))]
+    m = dict(M, horizontal_lines=flat)
+    assert mp.wall_quad(m, 60, 80, (W, H))[1] is None
+    near = _lines_to((520, 300))  # VP almost at the art centre
+    assert mp.wall_quad(dict(M, horizontal_lines=near), 60, 80, (W, H))[1] is None
+    same = [((0.0, 100.0), (600.0, 100.0))] * 2  # identical lines: det 0
+    assert mp.wall_quad(dict(M, horizontal_lines=same), 60, 80, (W, H))[1] is None
+
+
+def test_keystone_edge_nearer_vp_is_shorter():
+    m = dict(M, horizontal_lines=_lines_to((-1500, 800)), center_x=550, furniture_top_y=700)
+    quad, side = mp.wall_quad(m, 60, 80, (W, H))
+    assert side == "right"
+    left_h, right_h = quad[3][1] - quad[0][1], quad[2][1] - quad[1][1]
+    assert left_h < right_h  # VP is on the left: the left edge is farther, so shorter
+    m = dict(M, horizontal_lines=_lines_to((2500, 800)), center_x=450, furniture_top_y=700)
+    quad, side = mp.wall_quad(m, 60, 80, (W, H))
+    assert side == "left"
+    assert quad[2][1] - quad[1][1] < quad[3][1] - quad[0][1]
+
+
+def test_perspective_place_renders_inside_image():
+    m = dict(M, horizontal_lines=_lines_to((-1500, 800)), center_x=550, furniture_top_y=700)
+    out, rect = mp.place_artwork(room(), art(), 60, 80, "UNFRAMED", m, 26)
+    x0, y0, w, h = rect
+    assert out.size == (W, H) and x0 >= 0 and y0 >= 0 and x0 + w <= W and y0 + h <= H
+    assert out.getpixel((x0 + w // 2, y0 + h // 2)) != room().getpixel((0, 0))
+
+
+def _exif_jpeg(f35=None):
+    im = Image.new("RGB", (40, 30), (9, 9, 9))
+    exif = Image.Exif()
+    if f35 is not None:
+        exif.get_ifd(0x8769)[0xA405] = f35
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", exif=exif)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("data,expected", [
+    (_exif_jpeg(35), 35.0), (_exif_jpeg(None), 26.0), (_exif_jpeg(5), 26.0),
+    (_exif_jpeg(400), 26.0), (b"garbage", 26.0), (_jpeg(), 26.0)])
+def test_exif_focal(data, expected):
+    assert mp.exif_f35(data) == expected
+
+
+def test_horizontal_lines_validation():
+    d = good()
+    d["horizontal_lines"] = [
+        {"label": "a", "a": [100, 100], "b": [700, 120]},      # ok
+        {"label": "short", "a": [100, 100], "b": [200, 100]},  # < 25% of width
+        {"label": "bad", "a": [100, 100], "b": [1700, 100]},   # out of range
+        {"a": "x", "b": [1, 2]}, "junk", {"a": [1], "b": [2, 3]},
+        {"label": "b", "a": [100, 300], "b": [700, 330]}] + [
+        {"label": "c", "a": [100, 500 + i], "b": [700, 520 + i]} for i in range(5)]
+    got = parse(d)["horizontal_lines"]
+    assert len(got) == 4 and got[0] == ((100, 100), (700, 120))
+    assert parse(good())["horizontal_lines"] == []
+    assert parse(good(horizontal_lines="nope"))["horizontal_lines"] == []
+
+
+# ── geometry guards ──
+
+LINES = _lines_to((-1500, 800))
+
+
+def test_singular_solve_raises_and_falls_back(src, monkeypatch):
+    with pytest.raises(ValueError):
+        mp.perspective_coeffs([(5, 5)] * 4, [(0, 0), (1, 0), (1, 1), (0, 1)])
+    s, fb = src
+    _measure_returns(monkeypatch, M)
+    monkeypatch.setattr(mp, "_frontal_quad", lambda *a: [(5, 5)] * 4)
+    out = s.render("https://r/room.jpg", "https://r/art.jpg", "x", width_cm=45, height_cm=60)
+    assert out.image == b"fallback"
+
+
+def test_empty_mask_falls_back(src, monkeypatch):
+    s, fb = src
+    _measure_returns(monkeypatch, M)
+    off = [(-300, 10), (-100, 10), (-100, 200), (-300, 200)]
+    monkeypatch.setattr(mp, "_frontal_quad", lambda *a: off)
+    with pytest.raises(ValueError):
+        mp.place_artwork(room(), art(), 45, 60, "FRAMED", M)
+    assert s.render("https://r/room.jpg", "https://r/art.jpg", "x",
+                    width_cm=45, height_cm=60).image == b"fallback"
+
+
+def test_arithmetic_error_falls_back(src, monkeypatch):
+    s, fb = src
+    _measure_returns(monkeypatch, M)
+
+    def boom(*a, **k):
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(mp, "place_artwork", boom)
+    assert s.render("https://r/room.jpg", "https://r/art.jpg", "x",
+                    width_cm=45, height_cm=60).image == b"fallback"
+
+
+def test_vp_inside_image_still_gets_perspective():
+    # A strongly angled wall (corridor shot) has its vanishing point inside the frame:
+    # that is where perspective matters most, so it must not fall back to frontal.
+    m = dict(M, horizontal_lines=_lines_to((50, 400)), center_x=800)
+    assert mp._perspective_quad(m, 60, 80, W, H, 26) is not None
+
+
+def test_vp_next_to_the_art_is_frontal():
+    m = dict(M, horizontal_lines=_lines_to((M["center_x"] * W / 1000 + 5, 400)))
+    assert mp._perspective_quad(m, 60, 80, W, H, 26) is None
+
+
+def test_bisection_without_root_is_frontal():
+    m = dict(M, horizontal_lines=_lines_to((-20000, 800)))
+    assert mp._perspective_quad(m, 2400, 80, W, H, 26) is None
+
+
+def test_quad_outside_photo_is_frontal():
+    m = dict(M, horizontal_lines=LINES, center_x=550, furniture_top_y=700)
+    assert mp._perspective_quad(m, 60, 80, W, H, 26) is not None
+    assert mp._perspective_quad(m, 60, 400, W, H, 26) is None  # taller than the photo
+
+
+def test_side_edge_only_on_the_near_side():
+    m = dict(M, horizontal_lines=LINES, center_x=550, furniture_top_y=700)
+    quad, side = mp.wall_quad(m, 60, 80, (W, H))
+    assert side == "right"
+    bare, _ = mp.place_artwork(room(), art(), 60, 80, "UNFRAMED", m)
+    framed, _ = mp.place_artwork(room(), art(), 60, 80, "FRAMED", m)
+    box = mp.ImageChops.difference(bare, framed).getbbox()
+    assert box is not None
+    assert box[0] >= min(quad[1][0], quad[2][0]) - 1      # nothing left of the right edge
+    assert box[2] > max(quad[1][0], quad[2][0])           # something right of it

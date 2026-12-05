@@ -176,7 +176,7 @@ explain them. Empty results return a `note` telling the model what to say.
   finds pixels per cm from size references on the main wall, plus the wall bounds, the art centre and
   the top of any furniture or ledge under it; code then pastes the real artwork at exactly
   width x height cm (22 cm above that furniture, else centred 150 cm above the floor), with light
-  matching, a contact shadow and a canvas side edge when not framed. The measurement is cached
+  matching, a contact shadow and a canvas side edge when not framed; when the model also returns two or more visible horizontal wall lines, the artwork is warped to the wall's perspective (vanishing point plus the photo's EXIF focal length, default 26 mm) and otherwise pasted flat. The measurement is cached
   in-process per room URL. Cost: one vision call and no image-model call (none at all on a cache
   hit). `MEASURED_RELIGHT=true` adds one guarded Gemini image call to blend the art; the result is
   kept only if the art is intact and the wall barely changed, else the code-placed image stays.
