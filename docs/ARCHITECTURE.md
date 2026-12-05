@@ -185,8 +185,8 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 | `visualize_on_wall(room_image_url, artwork_id, placement)` | Artwork composited onto wall photo | `visualization_service.visualize_now` |
 | `stage_decor(surface_image_url, decor_item_id, placement)` | Décor item onto a table/shelf photo | same, `gen_type="decor"` |
 | `filter_shop(category, medium, search, price_min, price_max, sort, start_over)` | Patches the shopper's /shop filters (from `page.shop`, via the run config) and counts the result; the turn makes a `page_action` block of it. Only with `CHAT_BLOCKS_ENABLED` and `CHAT_PAGE_ACTIONS_ENABLED` | backend public `GET /v1/products?limit=1` (`count_shop_products`) |
-| `ask_choices` | Planned: choices-compare. Asks the shopper to pick (`choices` block) | |
-| `compare_works` | Planned: choices-compare. Compares two or three works (`compare` block) | |
+| `ask_choices(topics)` | 2-3 topic groups (budget, size, style, category, medium, room) the shopper taps (`choices` block); `CHAT_CHOICES_ENABLED` | `catalogue_facets` (budget bands, categories and mediums from the newest 50 works, cached 10 min) |
+| `compare_works(artwork_ids)` | Two or three works side by side: price, size, shape, medium, framing (`compare` block); `CHAT_COMPARE_ENABLED` | backend `/internal/products/by-ids` |
 | `taste_deck` | Planned: taste-colour. Pairs of works to pick between (`taste_deck` block) | |
 | `hang_gallery_wall` | Planned: wall-true-size. Several works on one wall (`gallery` block) | |
 | `draft_commission` | Planned: commission. A commission brief for an artist (`commission` block) | |
@@ -408,6 +408,23 @@ The assistant filters the shop grid. Flag `CHAT_PAGE_ACTIONS_ENABLED`
 - `prompt_section`: `PAGE_ACTIONS_RULES`, only with the flag on.
 
 ### choices-compare
+
+Flags `CHAT_CHOICES_ENABLED` and `CHAT_COMPARE_ENABLED` (`app/agent/picks.py`), both off by
+default. Files:
+
+| Path | Role |
+|---|---|
+| `app/agent/choices.py` | The generic picker: `clean_groups`, `build_choices`, `CHOICE_TOOLS` (the reuse point for other tools), the topic groups, `choices_block`, `invite_text` |
+| `app/agent/compare.py` | Price, size, shape and framing formatting, `compare_rows`, `compare_block`, `drop_table_lines` |
+| `app/agent/picks.py` | The flags and `apply_picks`: how the two blocks reshape the reply |
+| `app/agent/tools/picks.py` | `ask_choices` and `compare_works`, bound only with their flags on |
+| `app/agent/turn_parts/picks.py` | Prompt sections and the `after` hook |
+| `app/services/catalogue_facets.py` | Budget bands, categories and mediums from the newest 50 sellable works |
+
+In step 8 of a turn, a compare drops the product cards, list items naming the compared works
+and any markdown table; choices show only when there is no compare, no cards, no photo and
+no choices on the reply just before, replace the chips and cut the text to one invitation.
+History gets `[Shown as comparison: id "title"; ...]` or `[Shown as choices: <labels>]`.
 
 ### taste-colour
 

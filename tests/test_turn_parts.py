@@ -3,6 +3,7 @@ config, blocks, counts and a prompt section to the turn from its own module.
 Hermetic: fake part modules, no Gemini, no DB, no backend."""
 import json
 import logging
+import pkgutil
 import types
 
 import pytest
@@ -297,6 +298,11 @@ def test_every_shipped_part_module_has_a_hook():
     # Track parts (filter-shop: page_action) each define at least one hook.
     for module in turn_parts._discover():
         assert any(hasattr(module, h) for h in ("before", "after", "prompt_section")), module
+def test_no_part_modules_ship_with_the_scaffold():
+    # Feature tracks add part modules; every one of them must import.
+    names = {i.name for i in pkgutil.iter_modules(turn_parts.__path__)
+             if not i.name.startswith("_")}
+    assert {turn_parts._part_name(m) for m in turn_parts._discover()} == names
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────
