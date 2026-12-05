@@ -293,8 +293,11 @@ def test_parts_run_in_order_hint_then_name_order():
     assert turn_parts._in_order([late, b, early, a]) == (early, a, b, late)
 
 
-def test_no_part_modules_ship_with_the_scaffold():
-    assert turn_parts._discover() == ()
+def test_shipped_part_modules_add_no_prompt_with_their_flags_off():
+    # Part modules ship (wall-true-size: wall); with their flags at the default (off)
+    # they add no prompt section.
+    assert all(not m.__name__.rsplit(".", 1)[-1].startswith("_") for m in turn_parts._discover())
+    assert turn_parts.prompt_sections() == []
 
 
 # ── prompt sections ─────────────────────────────────────────────────────────

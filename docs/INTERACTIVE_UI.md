@@ -52,8 +52,8 @@ types it doesn't know.
 | `room` | `palette[{name, hex}]` (1-5, main wall first, hex `#rrggbb`), `light`, `style`, `advice` (built) | `analyze_room` | ChatRoom |
 | `room.matchable` | `matchable?: true` on `room` (planned: taste-colour, `CHAT_COLOUR_MATCH_ENABLED`) | `analyze_room` | ChatRoom |
 | `preview` | `generation_id`, `preview_url`, `before_url`, `artwork_id`, `remaining_today`, `source` (built) | `visualize_on_wall`, `stage_decor` | ChatPreview |
-| `preview.scale` | `scale?: {size, works[1-5]{quad, w_cm, h_cm}, bar\|null, fit}` on `preview` (planned: wall-true-size, `CHAT_TRUE_SIZE_ENABLED`) | `visualize_on_wall` | ChatPreview |
-| `gallery` | `generation_id`, `variants[1-3]{layout, image_id, preview_url, scale?}`, `items[2-5]`, `before_url`, `remaining_today`, `source` (planned: wall-true-size, `CHAT_GALLERY_WALL_ENABLED`) | `hang_gallery_wall` | |
+| `preview.scale` | `scale?: {size:[W,H], works[1-5]{quad:[[x,y] x4 TL,TR,BR,BL ints], w_cm, h_cm}, bar:{cm:10\|20\|50\|100, px}\|null, fit:<=120 chars or ""}` on `preview`; points are pixels of the saved image; measured previews only (built: wall-true-size, `CHAT_TRUE_SIZE_ENABLED`) | `visualize_on_wall` | ChatPreview |
+| `gallery` | `generation_id`, `variants[1-3]{layout: row\|grid\|salon\|stack, image_id (uuid), preview_url (<agent>/static/generations/<image_id>.jpg), scale?}` (first = default, its `image_id` is `generation_id`), `items[2-5]` (product shape), `before_url`, `remaining_today`, `source` ("measured"). Product cards never repeat a gallery work (built: wall-true-size, `CHAT_GALLERY_WALL_ENABLED`) | `hang_gallery_wall` | ChatWall |
 | `compare` | `items[2-3]` (product shape), `rows[1-8]{key, label, values}` (planned: choices-compare, `CHAT_COMPARE_ENABLED`) | `compare_works`, over two or three products | ChatCompare |
 | `taste_deck` | `pairs[[item, item]]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | `taste_deck` | |
 | `taste` | `liked[1-5]`, `traits[0-4]` (planned: taste-colour, `CHAT_TASTE_ENABLED`) | agent, after the taste rounds | |

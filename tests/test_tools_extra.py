@@ -31,8 +31,9 @@ def with_fake(monkeypatch):
     steps._tool_labels.cache_clear()
 
 
-def test_with_no_extra_modules_tools_are_todays_eight():
-    assert _extra._discover() == ()
+def test_with_every_feature_flag_off_tools_are_todays_eight():
+    # Feature modules ship (wall-true-size: gallery), but each tools() is empty by default.
+    assert all(_extra._wanted(_extra._name(m)) for m in _extra._discover())
     assert [t.name for t in TOOLS] == CORE
 
 

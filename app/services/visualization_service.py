@@ -4,6 +4,7 @@ Both the synchronous agent tool and the asynchronous RQ worker call into here so
 behavior (Gemini render → watermark → storage → generations record → cost) is
 identical regardless of entry point.
 """
+import json
 import logging
 import uuid
 import threading
@@ -16,6 +17,8 @@ from app.config import (
     MAX_GENERATIONS_PER_DAY, MAX_GLOBAL_GENERATIONS_PER_DAY, COST_PER_GENERATION,
     PREVIEW_SOURCE, MEASURE_PREFETCH_PER_USER_DAY, MEASURE_PREFETCH_SITE_DAY,
 )
+from app.services import wall_config
+from app.services.gallery_wall import GroupUnavailable, MeasuredGroup
 from app.services.image_service import generate_wall_visualization
 from app.services.measured_preview import MeasuredPreview
 from app.services.preview_types import Rendered
@@ -166,7 +169,7 @@ def _render(room_url: str, artwork_url: str, placement: str,
         size["on_step"] = on_step
     out = source.render(room_url, artwork_url, placement, **size)
     if isinstance(out, Rendered):
-        return Rendered(apply_watermark(out.image), out.source, out.cost)
+        return Rendered(apply_watermark(out.image), out.source, out.cost, out.meta)
     return apply_watermark(out)
 
 
@@ -212,16 +215,111 @@ def visualize_now(user_id: str, room_url: str, artwork_url: str,
                "cost": rendered.cost, "id": generation_id})
         db.commit()
 
-        return {"generation_id": generation_id, "preview_url": preview_url,
-                "label": "AI visualization preview — actual artwork may vary slightly.",
-                # This one is already counted: the row above was inserted first.
-                "remaining_today": (max(0, MAX_GENERATIONS_PER_DAY - used - 1)
-                                    if MAX_GENERATIONS_PER_DAY else None),
-                "source": rendered.source}
+        result = {"generation_id": generation_id, "preview_url": preview_url,
+                  "label": "AI visualization preview — actual artwork may vary slightly.",
+                  # This one is already counted: the row above was inserted first.
+                  "remaining_today": (max(0, MAX_GENERATIONS_PER_DAY - used - 1)
+                                      if MAX_GENERATIONS_PER_DAY else None),
+                  "source": rendered.source}
+        scale = (rendered.meta or {}).get("scale")
+        if wall_config.CHAT_TRUE_SIZE_ENABLED and scale:
+            result["scale"] = scale
+        return result
 
     except Exception:
         db.execute(text("UPDATE generations SET status = 'failed' WHERE id = :id"),
                    {"id": generation_id})
+        db.commit()
+        raise
+    finally:
+        db.close()
+
+
+# ── gallery walls (wall-true-size) ───────────────────────────────────────────
+
+class GroupPreviewSource(Protocol):
+    """Where a gallery-wall image set comes from: one image per arrangement. Keyed by the
+    single-preview source's name (PREVIEW_SOURCE), so a real-time AR source can add its own
+    group renderer next to its preview. Raises gallery_wall.GroupUnavailable when it cannot.
+    """
+    name: str
+
+    def render_group(self, room_url: str, works: list[dict], layouts: dict, *,
+                     on_step=None) -> "list[tuple[str, Rendered]]": ...
+
+
+_GROUP_SOURCES: dict[str, GroupPreviewSource] = {"measured": MeasuredGroup()}
+
+
+def visualize_group_now(user_id: str, room_url: str, works: list[dict], layouts: dict, *,
+                        on_step=None) -> dict:
+    """A gallery wall, synchronously (the hang_gallery_wall tool). Like visualize_now:
+    the daily caps first, one `generations` row (type "gallery", counted as ONE generation
+    whatever the number of arrangements), every image watermarked and stored, the row done
+    with the first image and the total cost, or failed (and the error re-raised).
+
+    works: [{"id", "image_url", "w_cm", "h_cm", "framing"}]; layouts: {name: (rects, gw, gh)}.
+    Returns {generation_id, variants: [{layout, image_id, preview_url, scale?}], label,
+    remaining_today, source}. The first variant's image_id is the generation id; the others
+    are fresh ids with no row of their own.
+    """
+    used = check_daily_limits(user_id)
+
+    generation_id = str(uuid.uuid4())
+    db = SessionLocal()
+    try:
+        db.execute(text("""
+            INSERT INTO generations
+                (id, user_id, type, room_image_url, artwork_image_url,
+                 placement_hint, artwork_ids, status)
+            VALUES (:id, :uid, 'gallery', :room, :art, :place, :ids, 'processing')
+        """), {
+            "id": generation_id, "uid": user_id, "room": room_url,
+            "art": works[0]["image_url"] if works else None,
+            "place": ",".join(layouts), "ids": json.dumps([w["id"] for w in works]),
+        })
+        db.commit()
+
+        source = _GROUP_SOURCES.get(getattr(preview_source(), "name", ""))
+        if source is None or not callable(getattr(source, "render_group", None)):
+            raise GroupUnavailable("no_source")
+        extra = {"on_step": on_step} if on_step is not None else {}
+        rendered = source.render_group(room_url, works, layouts, **extra)
+        if not rendered:
+            raise GroupUnavailable("does_not_fit")
+
+        variants, total, first_url = [], 0.0, None
+        for i, (layout, out) in enumerate(rendered):
+            image_id = generation_id if i == 0 else str(uuid.uuid4())
+            _, url = save_image(apply_watermark(out.image), prefix="generations",
+                                filename=f"{image_id}.jpg")
+            first_url = first_url or url
+            total += out.cost
+            variant = {"layout": layout, "image_id": image_id, "preview_url": url}
+            scale = (out.meta or {}).get("scale")
+            if wall_config.CHAT_TRUE_SIZE_ENABLED and scale:
+                variant["scale"] = scale
+            variants.append(variant)
+
+        db.execute(text("""
+            UPDATE generations
+            SET status = 'done', preview_url = :url,
+                result_object_key = :key, cost = :cost
+            WHERE id = :id
+        """), {"url": first_url, "key": f"generations/{generation_id}.jpg",
+               "cost": total, "id": generation_id})
+        db.commit()
+
+        return {"generation_id": generation_id, "variants": variants,
+                "label": "AI visualization preview — actual artwork may vary slightly.",
+                "remaining_today": (max(0, MAX_GENERATIONS_PER_DAY - used - 1)
+                                    if MAX_GENERATIONS_PER_DAY else None),
+                "source": rendered[0][1].source}
+
+    except Exception as e:
+        spent = e.cost if isinstance(e, GroupUnavailable) else 0.0
+        db.execute(text("UPDATE generations SET status = 'failed', cost = :cost WHERE id = :id"),
+                   {"cost": spent or None, "id": generation_id})
         db.commit()
         raise
     finally:
