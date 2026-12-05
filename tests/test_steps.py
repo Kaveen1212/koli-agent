@@ -205,3 +205,17 @@ def test_long_labels_and_details_are_clipped():
     run = uuid.uuid4()
     em.on_custom_event("koli_step", {"label": "x" * 200, "detail": "y" * 200}, run_id=run)
     assert len(rows[0]["label"]) <= 80 and len(rows[0]["detail"]) <= 60
+
+
+def test_cancel_only_emitter_reports_no_steps(monkeypatch):
+    """/agent/message under CHAT_STOP_ON_DISCONNECT passes only `cancel`: no step rows, so a
+    tool skips the work that only a step label needs."""
+    from app.agent.tools import artwork
+
+    em = StepEmitter(None, threading.Event())
+    assert has_step_listener({"callbacks": [em]}) is False
+    counted = []
+    monkeypatch.setattr(artwork, "catalogue_size", lambda: counted.append(1) or 15)
+    monkeypatch.setattr(artwork, "search_artworks", lambda *a, **k: [])
+    run_tools([artwork.search_art], _call("search_art", {"query": "q"}), {"callbacks": [em]})
+    assert counted == []

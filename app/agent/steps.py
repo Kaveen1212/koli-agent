@@ -146,6 +146,11 @@ class StepEmitter(BaseCallbackHandler):
         if self._cancel is not None and self._cancel.is_set():
             raise TurnCancelled()
 
+    @property
+    def has_sink(self) -> bool:
+        """False for a cancel-only emitter (/agent/message under CHAT_STOP_ON_DISCONNECT)."""
+        return self._sink is not None
+
     # rows (lock held) ------------------------------------------------------
     def _send(self, row: dict) -> None:
         if self._sink is None:
@@ -250,7 +255,7 @@ def has_step_listener(config) -> bool:
     try:
         callbacks = (config or {}).get("callbacks")
         handlers = getattr(callbacks, "handlers", callbacks) or []
-        return any(isinstance(h, StepEmitter) for h in handlers)
+        return any(isinstance(h, StepEmitter) and h.has_sink for h in handlers)
     except Exception:
         return False
 

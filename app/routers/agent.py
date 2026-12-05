@@ -12,12 +12,16 @@ from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from app.agent.orchestrator import process_message
 from app.agent.steps import TurnCancelled
-from app.config import INTERNAL_SERVICE_TOKEN
+from app.config import INTERNAL_SERVICE_TOKEN, env_flag
 from app.observability import request_id_from
 from app.security import require_service_token
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 logger = logging.getLogger(__name__)
+
+# /agent/message cancels its turn when the backend drops the call (Stop on the /v1/chat
+# fallback, tab closed, backend timeout): nothing saved. The stream route always does this.
+CHAT_STOP_ON_DISCONNECT = env_flag("CHAT_STOP_ON_DISCONNECT")
 
 
 # A product id as the backend mints it (Prisma cuid), or any id of the same alphabet.
@@ -110,6 +114,7 @@ def _require_service_token(token: Optional[str]) -> None:
 async def send_message(
     request: AgentRequest,
     response: Response,
+    http_request: Request,
     x_service_token: Optional[str] = Header(default=None, alias="X-Service-Token"),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
 ):
@@ -123,6 +128,8 @@ async def send_message(
     # process_message does blocking DB + Gemini I/O; run it off the event loop
     # so one slow request doesn't stall all other users.
     # {"response": text, "blocks": [...]}: see app/agent/blocks.py.
+    if CHAT_STOP_ON_DISCONNECT:
+        return await _message_until_disconnect(request, request_id, http_request.is_disconnected)
     return await run_in_threadpool(
         process_message,
         request.user_id,
@@ -205,6 +212,34 @@ async def _turn_frames(body: AgentRequest, request_id: str,
     finally:
         if not finished:
             cancel.set()
+
+
+async def _message_until_disconnect(body: AgentRequest, request_id: str,
+                                    is_disconnected: Callable[[], Awaitable[bool]]):
+    """/agent/message under CHAT_STOP_ON_DISCONNECT: if the backend drops the call, the
+    turn stops before its next model or tool call and saves nothing (as the stream does)."""
+    cancel = threading.Event()
+
+    async def watch() -> None:
+        while not cancel.is_set():
+            await asyncio.sleep(DISCONNECT_POLL_S)
+            try:
+                if await is_disconnected():
+                    cancel.set()
+            except Exception:
+                return  # a failing check never cancels a turn
+
+    watcher = asyncio.ensure_future(watch())
+    try:
+        return await run_in_threadpool(process_message, body.user_id, body.message,
+                                       body.image_url, request_id, cancel=cancel,
+                                       **_turn_kwargs(body))
+    except TurnCancelled:
+        logger.info("message turn cancelled")
+        return Response(status_code=499)
+    finally:
+        watcher.cancel()
+        cancel.set()  # if this coroutine was cancelled, the thread stops at its next call
 
 
 @router.post("/message/stream", dependencies=[Depends(require_service_token)])

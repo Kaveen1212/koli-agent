@@ -226,6 +226,8 @@ def test_client_disconnect_cancels_the_turn(monkeypatch):
 
 
 def test_message_route_is_unchanged(monkeypatch):
+    # Pin the flag off: it is read from .env at import, so a developer's .env must not decide this.
+    monkeypatch.setattr(agent_router, "CHAT_STOP_ON_DISCONNECT", False)
     got = {}
 
     def fake(*args, **kwargs):
@@ -238,3 +240,70 @@ def test_message_route_is_unchanged(monkeypatch):
     assert res.json() == {"response": "ok", "blocks": []}
     # No on_step, no cancel; focus_id (chat focus) is the only keyword.
     assert got["kwargs"] == {"focus_id": None} and len(got["args"]) == 4
+
+
+def test_message_route_cancels_on_disconnect_when_the_flag_is_on(monkeypatch):
+    """The real ASGI path: the backend drops /agent/message while the turn runs."""
+    monkeypatch.setattr(agent_router, "CHAT_STOP_ON_DISCONNECT", True)
+    started, finished = threading.Event(), threading.Event()
+    seen = {}
+
+    def fake(*_a, cancel=None, **_k):
+        started.set()
+        seen["c"] = cancel.wait(5)
+        finished.set()
+        raise TurnCancelled()
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    body = json.dumps({"user_id": "u1", "message": "hi"}).encode()
+    path = "/agent/message"
+
+    async def run():
+        sent = []
+        calls = 0
+
+        async def receive():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"type": "http.request", "body": body, "more_body": False}
+            if started.is_set():
+                return {"type": "http.disconnect"}
+            await asyncio.sleep(3600)  # is_disconnected's pre-cancelled scope cuts this short
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": path, "raw_path": path.encode(), "query_string": b"",
+                 "root_path": "", "client": ("test", 1), "server": ("test", 80),
+                 "headers": [(b"content-type", b"application/json"),
+                             (b"content-length", str(len(body)).encode()),
+                             (b"x-service-token", TOKEN["X-Service-Token"].encode())]}
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        return sent
+
+    sent = asyncio.run(run())
+    assert finished.wait(5) and seen["c"] is True
+    starts = [m for m in sent if m["type"] == "http.response.start"]
+    assert starts and starts[0]["status"] == 499
+    bodies = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    assert b'"response"' not in bodies
+
+
+def test_message_route_with_the_flag_answers_as_before(monkeypatch):
+    monkeypatch.setattr(agent_router, "CHAT_STOP_ON_DISCONNECT", True)
+    got = {}
+
+    def fake(*args, **kwargs):
+        got["args"], got["kwargs"] = args, kwargs
+        return {"response": "ok", "blocks": []}
+
+    monkeypatch.setattr(agent_router, "process_message", fake)
+    res = TestClient(app).post("/agent/message", headers=TOKEN,
+                               json={"user_id": "u1", "message": "hi"})
+    assert res.json() == {"response": "ok", "blocks": []}
+    assert isinstance(got["kwargs"]["cancel"], threading.Event)
+    assert got["kwargs"]["focus_id"] is None and "context" not in got["kwargs"]
+    assert len(got["args"]) == 4

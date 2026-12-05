@@ -220,6 +220,8 @@ def _recover_reply(messages: list, config: dict | None = None,
         response = text_only.invoke(_prepare_for_gemini(
             _system_messages(note) + convo + [_NUDGE]), config=config)
         return _text_of(response) or _FALLBACK_REPLY
+    except TurnCancelled:
+        raise
     except Exception:
         logger.exception("Empty-reply recovery failed; using the fixed reply")
         return _FALLBACK_REPLY
@@ -337,6 +339,8 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
               "callbacks": callbacks}
     for key, value in part_config.items():
         config["configurable"].setdefault(key, value)
+    if steps is not None:
+        steps.check_cancel()  # stopped already: start no paid measurement
     if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
         _prefetch_measurement(config, image_url)
     result = graph.invoke({"messages": history}, config=config)
