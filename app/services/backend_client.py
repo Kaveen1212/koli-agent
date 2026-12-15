@@ -248,15 +248,62 @@ def absolute_media_url(path: str) -> str:
     return f"{origin}/{path.lstrip('/')}"
 
 
+def _seller_profile(seller) -> dict:
+    profile = seller.get("sellerProfile") if isinstance(seller, dict) else None
+    return profile if isinstance(profile, dict) else {}
+
+
+def artist_name(seller) -> str:
+    """The seller's display name (stripped, at most 60 characters), else the username."""
+    name = _seller_profile(seller).get("displayName")
+    if isinstance(name, str) and name.strip():
+        return " ".join(name.split())[:60]
+    username = seller.get("username") if isinstance(seller, dict) else None
+    return username if isinstance(username, str) else ""
+
+
+def artist_photo(seller) -> str:
+    """The seller's profile photo, only when it is one of our uploads or an https URL."""
+    photo = _seller_profile(seller).get("profilePhoto")
+    if isinstance(photo, str) and photo.startswith(("/uploads/", "https://")):
+        return photo
+    return ""
+
+
 def to_card(row: dict) -> dict:
     """Shape a backend product into the compact form the LLM tools return."""
     images = row.get("images") or []
+    seller = row.get("seller") if isinstance(row.get("seller"), dict) else {}
     return {
         "id": row.get("id", ""),
         "title": row.get("title", ""),
+        "artist": artist_name(seller),
         "price": str(row.get("price", "")),
+        "currency": row.get("currency") or "USD",
         "medium": row.get("medium") or "",
         "size": row.get("size") or "",
         "category": row.get("category") or "",
         "image_url": images[0] if images else "",
     }
+
+
+# filter-shop: the shop's own filter names (Artnuss-frontend catalog.ts productQuery).
+_SHOP_QUERY_NAMES = (("q", "q"), ("category", "category"), ("medium", "medium"),
+                     ("seller_id", "sellerId"), ("min_price", "minPrice"),
+                     ("max_price", "maxPrice"), ("sort", "sort"))
+
+
+def count_shop_products(params: dict) -> int:
+    """How many works the shop grid shows for these filters (snake_case keys, as in a
+    page_action block). Same public `GET /products` list the grid calls, so the count
+    matches what the shopper sees. Raises BackendUnavailable without a usable total."""
+    query: dict[str, Any] = {"limit": 1}
+    for key, name in _SHOP_QUERY_NAMES:
+        value = params.get(key)
+        if value is not None and value != "":
+            query[name] = value
+    body = _get("/products", query)
+    total = body.get("total") if isinstance(body, dict) else None
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        raise BackendUnavailable("Backend returned no product total for /products")
+    return total
