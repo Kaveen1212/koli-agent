@@ -394,63 +394,68 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
     title_call = None
     if titles.CHAT_TITLES_ENABLED and not session.title:
         title_call = titles.start(message, tracker)
-    result = graph.invoke({"messages": history}, config=config)
-    last_msg = result["messages"][-1]
-    # History may hold `[Shown as cards: ...]` notes even with the flag off (kill
-    # switch), so an echoed note is always stripped. A reply that is only chips or
-    # a note counts as empty.
-    reply, chips = _clean_reply(_text_of(last_msg))
-    if not reply:
-        tracker.recovered_empty_reply = True
-        reply, chips = _clean_reply(
-            _recover_reply(result["messages"], config={"callbacks": callbacks}, note=note))
+    try:
+        result = graph.invoke({"messages": history}, config=config)
+        last_msg = result["messages"][-1]
+        # History may hold `[Shown as cards: ...]` notes even with the flag off (kill
+        # switch), so an echoed note is always stripped. A reply that is only chips or
+        # a note counts as empty.
+        reply, chips = _clean_reply(_text_of(last_msg))
         if not reply:
-            reply, chips = _FALLBACK_REPLY, []  # the fixed reply never carries chips
-        last_msg = AIMessage(content=reply)
+            tracker.recovered_empty_reply = True
+            reply, chips = _clean_reply(
+                _recover_reply(result["messages"], config={"callbacks": callbacks}, note=note))
+            if not reply:
+                reply, chips = _FALLBACK_REPLY, []  # the fixed reply never carries chips
+            last_msg = AIMessage(content=reply)
 
-    saved, blocks = reply, []
-    if CHAT_BLOCKS_ENABLED:
-        results = turn_tool_messages(result["messages"], user_msg.id)
-        own_images = own_image_urls(result["messages"])
-        room = room_block(results)
-        preview = preview_block(results, own_images)
-        products = products_block(results, exclude_id=focus_id)
-        turn = Turn(results=results, reply=reply, products=products, chips=chips,
-                    earlier=history[:user_idx], has_image=bool(image_url),
-                    focus_id=focus_id, context=context, own_images=own_images,
-                    blocks={k: b for k, b in (("room", room), ("preview", preview)) if b},
-                    state=part_state)
-        run_after(turn)
-        reply, products, chips = turn.reply, turn.products, turn.chips
-        room, preview = turn.blocks.get("room"), turn.blocks.get("preview")
-        # The cards show the pieces and the bubble is plain text, so list items that
-        # name a card are dropped and markdown is stripped. Saved history gets the same.
-        if products:
-            reply = drop_card_list(reply, [i["title"] for i in products["items"]])
-        reply = plain_text(reply) or reply
-        saved = reply
-        blocks = ordered_blocks(turn)
-        # The parts' counts first, so they never overwrite the 4 core counts.
-        tracker.blocks = {**turn.counts,
-                          "products": len(products["items"]) if products else 0,
-                          "chips": len(chips), "room": int(bool(room)),
-                          "preview": int(bool(preview))}
-        # History keeps the text the customer saw, plus what the blocks showed,
-        # so "the second one" still resolves next turn. Blocks are not stored.
-        notes = [n for n in (room and room_note(room), preview and preview_note(preview),
-                             products and cards_note(products), *turn.notes) if n]
-        if notes:
-            saved = "\n\n".join([reply, *notes])
-    # Like the cards note on the reply: later turns can still tell which work was open.
-    if focus:
-        history[user_idx] = with_viewing_note(user_msg, viewing_note(focus))
-    if saved != _text_of(last_msg):
-        last_msg = AIMessage(content=saved)
-    history.append(last_msg)
+        saved, blocks = reply, []
+        if CHAT_BLOCKS_ENABLED:
+            results = turn_tool_messages(result["messages"], user_msg.id)
+            own_images = own_image_urls(result["messages"])
+            room = room_block(results)
+            preview = preview_block(results, own_images)
+            products = products_block(results, exclude_id=focus_id)
+            turn = Turn(results=results, reply=reply, products=products, chips=chips,
+                        earlier=history[:user_idx], has_image=bool(image_url),
+                        focus_id=focus_id, context=context, own_images=own_images,
+                        blocks={k: b for k, b in (("room", room), ("preview", preview)) if b},
+                        state=part_state)
+            run_after(turn)
+            reply, products, chips = turn.reply, turn.products, turn.chips
+            room, preview = turn.blocks.get("room"), turn.blocks.get("preview")
+            # The cards show the pieces and the bubble is plain text, so list items that
+            # name a card are dropped and markdown is stripped. Saved history gets the same.
+            if products:
+                reply = drop_card_list(reply, [i["title"] for i in products["items"]])
+            reply = plain_text(reply) or reply
+            saved = reply
+            blocks = ordered_blocks(turn)
+            # The parts' counts first, so they never overwrite the 4 core counts.
+            tracker.blocks = {**turn.counts,
+                              "products": len(products["items"]) if products else 0,
+                              "chips": len(chips), "room": int(bool(room)),
+                              "preview": int(bool(preview))}
+            # History keeps the text the customer saw, plus what the blocks showed,
+            # so "the second one" still resolves next turn. Blocks are not stored.
+            notes = [n for n in (room and room_note(room), preview and preview_note(preview),
+                                 products and cards_note(products), *turn.notes) if n]
+            if notes:
+                saved = "\n\n".join([reply, *notes])
+        # Like the cards note on the reply: later turns can still tell which work was open.
+        if focus:
+            history[user_idx] = with_viewing_note(user_msg, viewing_note(focus))
+        if saved != _text_of(last_msg):
+            last_msg = AIMessage(content=saved)
+        history.append(last_msg)
 
-    if steps is not None:
-        steps.check_cancel()  # the caller left during the last call: save nothing
-    title = titles.collect(title_call, started + titles.TITLE_WAIT_S)
-    stored = _save_session(user_id, history, generation=session.generation, title=title)
-    return {"response": reply, "blocks": blocks,
-            "title": stored if titles.CHAT_TITLES_ENABLED else None}
+        # Collect first (it can wait up to 3 s), then check: a Stop during the wait saves nothing.
+        title = titles.collect(title_call, started + titles.TITLE_WAIT_S)
+        if steps is not None:
+            steps.check_cancel()  # the caller left during the last call: save nothing
+        stored = _save_session(user_id, history, generation=session.generation, title=title)
+        return {"response": reply, "blocks": blocks,
+                "title": stored if titles.CHAT_TITLES_ENABLED else None}
+    finally:
+        if title_call is not None:
+            title_call.cancel()  # a no-op once it ran; frees a queued call on error or Stop

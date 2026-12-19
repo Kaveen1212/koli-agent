@@ -182,6 +182,17 @@ def user_key(user_id: str) -> str:
 
 # --- one turn ----------------------------------------------------------------
 
+class TokenUsageOnly(BaseCallbackHandler):
+    """Adds a side call's token usage to a turn tracker and nothing else: no error hook,
+    so a failed side call (the chat title) never counts as a chat Gemini error."""
+
+    def __init__(self, tracker: "TurnTracker"):
+        self._tracker = tracker
+
+    def on_llm_end(self, response, **kwargs):
+        self._tracker.on_llm_end(response, **kwargs)
+
+
 class TurnTracker(BaseCallbackHandler):
     """Collects tool calls and token usage while the graph runs, then logs once.
 
@@ -242,6 +253,10 @@ class TurnTracker(BaseCallbackHandler):
 
     def on_llm_error(self, error, **kwargs):
         record_gemini_error("chat", getattr(error, "code", None))
+
+    def usage_only(self) -> "TokenUsageOnly":
+        """A callback for side calls: their tokens join this turn, their errors do not."""
+        return TokenUsageOnly(self)
 
     # completion
     _CORE_BLOCKS = ("products", "chips", "room", "preview")

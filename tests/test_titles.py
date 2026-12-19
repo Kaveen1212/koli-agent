@@ -2,15 +2,18 @@
 import json
 import threading
 import time
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
+from app import observability
 from app.agent import orchestrator, titles
+from app.agent.steps import StepEmitter, TurnCancelled
 from app.main import app
-from app.observability import TurnTracker
+from app.observability import TokenUsageOnly, TurnTracker
 from app.routers import agent as agent_router
 
 TOKEN = {"X-Service-Token": "test-service-token"}
@@ -83,10 +86,22 @@ def test_tidy_applies_the_format_rules(raw, title):
     "", "   ", "...", "🎨🖼️", None, 42, '""',
     "Art for jane.doe@example.com",
     "Prints from www.example.com", "See https://x.example/a", "Shop example.com finds",
+    "visit evil.xyz", "Prints at shop.gallery now",
     "Call 077 123 4567 about prints", "Order +94771234567",
 ])
 def test_tidy_drops_empty_and_personal_details(raw):
     assert titles.tidy(raw) is None
+
+
+def test_tidy_keeps_decimal_prices_and_versions():
+    assert titles.tidy("Prints under $49.99") == "Prints under $49.99"
+    assert titles.tidy("Frames 2.5 cm deep") == "Frames 2.5 cm deep"
+
+
+def test_tidy_drops_stacked_combining_marks():
+    zalgo = "Art" + "\u0301\u0302\u0303\u0304" * 3 + " prints"
+    assert titles.tidy(zalgo) == "Art\u0301\u0302 prints"
+    assert titles.tidy("Arte abstracto para el sal\u006f\u0301n") == "Arte abstracto para el sal\u006f\u0301n"
 
 
 def test_tidy_keeps_short_numbers_like_prices_and_years():
@@ -104,7 +119,8 @@ def test_only_the_typed_text_is_sent_capped_and_tagged(title_model):
     human = sent[-1].content
     assert human.startswith("<message>") and human.endswith("</message>")
     assert "x" * 500 in human and "SECRET-TAIL" not in human
-    assert title_model.calls[0]["config"] == {"callbacks": [tracker]}
+    (cb,) = title_model.calls[0]["config"]["callbacks"]
+    assert isinstance(cb, TokenUsageOnly) and cb._tracker is tracker
 
 
 def test_the_message_cannot_close_its_data_tag(title_model):
@@ -247,7 +263,51 @@ def test_a_reset_during_the_turn_returns_no_title(titles_on, title_model, chat_s
 def test_the_title_call_never_gets_the_step_emitter(titles_on, title_model, chat_store, graph):
     orchestrator.process_message("u1", "calm art", on_step=lambda _row: None)
     callbacks = title_model.calls[0]["config"]["callbacks"]
-    assert len(callbacks) == 1 and isinstance(callbacks[0], TurnTracker)
+    assert len(callbacks) == 1 and not isinstance(callbacks[0], StepEmitter)
+
+
+def test_a_failed_title_call_is_not_a_chat_gemini_error(monkeypatch):
+    errors = []
+    monkeypatch.setattr(observability, "record_gemini_error", lambda *a, **k: errors.append(a))
+    from langchain_core.outputs import ChatGeneration, LLMResult
+    tracker = TurnTracker("r", "u1")
+    cb = tracker.usage_only()
+    cb.on_llm_error(RuntimeError("quota"), run_id=uuid.uuid4())
+    assert errors == []
+    msg = AIMessage(content="x", usage_metadata={"input_tokens": 5, "output_tokens": 2,
+                                                  "total_tokens": 7})
+    cb.on_llm_end(LLMResult(generations=[[ChatGeneration(message=msg)]]))
+    assert (tracker.input_tokens, tracker.output_tokens) == (5, 2)
+
+
+def test_stop_during_the_title_wait_saves_nothing(titles_on, chat_store, graph, monkeypatch):
+    cancel = threading.Event()
+
+    def collect(fut, deadline):
+        cancel.set()  # the visitor hits Stop while the turn waits for the title
+        return "Calm art"
+    monkeypatch.setattr(titles, "collect", collect)
+    monkeypatch.setattr(titles, "model", FakeTitleModel())
+    with pytest.raises(TurnCancelled):
+        orchestrator.process_message("u1", "calm art", cancel=cancel)
+    assert chat_store.saves == []
+
+
+def test_the_title_call_is_cancelled_when_the_turn_fails(titles_on, chat_store, monkeypatch):
+    seen = {}
+
+    class Fut:
+        def cancel(self):
+            seen["cancelled"] = True
+    monkeypatch.setattr(titles, "start", lambda *_a: Fut())
+
+    def boom(state, config=None):
+        raise RuntimeError("model down")
+    monkeypatch.setattr(orchestrator.graph, "invoke", boom)
+    with pytest.raises(RuntimeError):
+        orchestrator.process_message("u1", "calm art")
+    assert seen == {"cancelled": True}
+    assert chat_store.saves == []
 
 
 # ── the routes ───────────────────────────────────────────────────────────────

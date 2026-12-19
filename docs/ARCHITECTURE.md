@@ -518,6 +518,9 @@ Issues koli-agent #7 (new chat) and #8 (chat title). Migration `a06b8d2f4c19` ad
 `title TEXT NULL` and `generation INTEGER NOT NULL DEFAULT 0` to `agent.chat_sessions`. Apply it
 before deploying this code: every turn selects both columns.
 
+**Rollout:** run `agent-migrate` (Alembic `a06b8d2f4c19`) before deploying this agent. New code on
+an unmigrated database fails every turn and every reset.
+
 - **Reset.** `POST /agent/session/reset`, body `{user_id}` (1-128 chars, `extra="forbid"`, the same
   key the backend sends on `/agent/message`), `Depends(require_service_token)`. Answers 204, also
   when there is no row; 401/503 like every agent route; 422 for a bad body. `reset_session` clears

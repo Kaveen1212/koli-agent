@@ -71,8 +71,10 @@ def _text_of(resp) -> str:
 
 
 def _call(message: str, tracker) -> str:
-    # Only the tracker: its tokens join the turn's usage line. Never the StepEmitter.
-    return _text_of(model.invoke(_prompt(message), config={"callbacks": [tracker]}))
+    # Only the tracker's token usage joins the turn's usage line: a failed title call must not
+    # count as a chat Gemini error. Never the StepEmitter.
+    callbacks = [tracker.usage_only()] if tracker is not None else []
+    return _text_of(model.invoke(_prompt(message), config={"callbacks": callbacks}))
 
 
 def start(message: str, tracker) -> Future | None:
@@ -121,9 +123,19 @@ def _dropped(ch: str) -> bool:
 _EDGE = " \t'‘’.,;:!?…-–—_*#~"
 _LABEL = re.compile(r"^\s*(chat\s+)?title\s*[:\-–—]\s*", re.IGNORECASE)
 _EMAIL = re.compile(r"\S+@\S+")
-_URL = re.compile(r"(https?://|www\.)|\b[\w-]+\.(com|net|org|io|co|lk|uk|de|info|app|shop)\b",
-                  re.IGNORECASE)
+# Any word.tld; a letter must precede the dot, so "$49.99" and "v2.5" are not domains.
+_URL = re.compile(r"(https?://|www\.)|\b[\w-]*[^\W\d_][\w-]*\.[a-z]{2,}\b", re.IGNORECASE)
 _PHONE = re.compile(r"(?:\d[\s().+-]{0,2}){6,}")
+
+
+def _limit_marks(text: str) -> str:
+    """Drop combining marks (Mn) beyond 2 in a row: stacked-mark "zalgo" text."""
+    out, run = [], 0
+    for ch in text:
+        run = run + 1 if unicodedata.category(ch) == "Mn" else 0
+        if run <= 2:
+            out.append(ch)
+    return "".join(out)
 
 
 def tidy(raw) -> str | None:
@@ -133,7 +145,7 @@ def tidy(raw) -> str | None:
         return None
     text = raw.strip().splitlines()[0] if raw.strip() else ""
     text = _LABEL.sub("", text)
-    text = "".join(" " if _dropped(ch) else ch for ch in text)
+    text = "".join(" " if _dropped(ch) else ch for ch in _limit_marks(text))
     text = " ".join(text.split()).strip(_EDGE)
     if not text or _EMAIL.search(text) or _URL.search(text) or _PHONE.search(text):
         return None
