@@ -1,8 +1,11 @@
 import logging
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
-from app.services.search_service import search_artworks, get_product_by_id
+from app.agent.steps import ToolSteps, has_step_listener
+from app.services.search_service import (catalogue_size, search_artworks, similar_artworks,
+                                         get_product_by_id)
 from app.services.backend_client import lookup_products, to_card, BackendUnavailable
 
 # Catalogue facts come from the backend API (see backend_client). Nothing here
@@ -23,13 +26,36 @@ _NO_MATCHES = {
     ),
 }
 
+# An unindexed work has no neighbours; a word search may still find its kind.
+_NO_SIMILAR = {
+    "results": [],
+    "note": (
+        "No similar works found for that piece. Try search_art with a few words that "
+        "describe it (style, colours, subject) before telling the customer nothing matched."
+    ),
+}
+
+
+def _catalogue_label() -> str:
+    """The search step's label, from the index size (a DB fact, never the query)."""
+    try:
+        n = catalogue_size()
+    except Exception:
+        n = 0
+    if n <= 0:
+        return "Looking through the collection"
+    return f"Looking through {n} work{'' if n == 1 else 's'}"
+
 
 @tool
-def search_art(query: str, category: str = "", price_max: float = 0) -> list | dict:
+def search_art(query: str, config: RunnableConfig, category: str = "",
+               price_max: float = 0) -> list | dict:
     """Search the art catalog by style, color, mood, or description.
     Use when the customer describes what kind of art they want.
     Finds art by meaning — 'calm earthy tones' works, not just exact words.
     """
+    if has_step_listener(config):  # the count query only feeds the step label
+        ToolSteps(config).show(_catalogue_label())
     try:
         rows = search_artworks(query, category=category, price_max=price_max)
     except Exception:
@@ -83,3 +109,17 @@ def get_item_details(artwork_id: str) -> dict:
         "size": row.get("size") or "",
         "images": row.get("images") or [],
     }
+
+
+@tool
+def similar_to(artwork_id: str, price_max: float = 0) -> list | dict:
+    """Find works similar to one artwork, by its id. Never returns that artwork itself.
+    Use when the customer asks for "similar works", "more like this" or "something like
+    it" about a piece they are viewing or one you showed them. price_max 0 means no limit.
+    """
+    try:
+        rows = similar_artworks(artwork_id, price_max=price_max)
+    except Exception:
+        logger.exception("similar_to failed")
+        return {"error": _UNAVAILABLE}
+    return [to_card(r) for r in rows] or dict(_NO_SIMILAR)

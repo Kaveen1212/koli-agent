@@ -43,6 +43,21 @@ GEMINI_ERRORS = Counter(
 QUOTA_REJECTIONS = Counter(
     "koli_agent_quota_rejections_total", "Requests refused by a daily generation cap.",
     ["scope"], registry=REGISTRY)
+MEASURE_PREFETCHES = Counter(
+    "koli_agent_measure_prefetch_total",
+    "Room measurements started ahead of a preview, by outcome "
+    "(measured, failed, capped, claimed, unused).",
+    ["outcome"], registry=REGISTRY)
+MEASURE_PREFETCH_UNUSED_USD = Counter(
+    "koli_agent_measure_prefetch_unused_usd_total",
+    "Estimated USD of prefetched measurements dropped from the cache before any preview used "
+    "them. Used ones are charged to the preview's generations row.",
+    registry=REGISTRY)
+MEASURE_SECONDS = Histogram(
+    "koli_agent_measure_seconds",
+    "Wall-measuring model calls: seconds per call, by model and outcome (ok, invalid, error).",
+    ["model", "outcome"], buckets=(2, 4, 6, 8, 10, 13, 16, 20, 25, 30, 40, 60),
+    registry=REGISTRY)
 
 INDEX_RUNS = Counter("koli_agent_index_runs_total", "Catalogue indexer passes.",
                      ["result"], registry=REGISTRY)
@@ -121,6 +136,16 @@ def record_quota_rejection(scope: str) -> None:
     QUOTA_REJECTIONS.labels(scope=scope).inc()
 
 
+def record_measure_prefetch(outcome: str, unused_usd: float = 0.0) -> None:
+    MEASURE_PREFETCHES.labels(outcome=outcome).inc()
+    if unused_usd > 0:
+        MEASURE_PREFETCH_UNUSED_USD.inc(unused_usd)
+
+
+def record_measure(model: str, outcome: str, seconds: float) -> None:
+    MEASURE_SECONDS.labels(model=model, outcome=outcome).observe(seconds)
+
+
 def record_index_run(stats: Optional[dict], failed: bool) -> None:
     if failed:
         INDEX_RUNS.labels(result="error").inc()
@@ -157,6 +182,17 @@ def user_key(user_id: str) -> str:
 
 # --- one turn ----------------------------------------------------------------
 
+class TokenUsageOnly(BaseCallbackHandler):
+    """Adds a side call's token usage to a turn tracker and nothing else: no error hook,
+    so a failed side call (the chat title) never counts as a chat Gemini error."""
+
+    def __init__(self, tracker: "TurnTracker"):
+        self._tracker = tracker
+
+    def on_llm_end(self, response, **kwargs):
+        self._tracker.on_llm_end(response, **kwargs)
+
+
 class TurnTracker(BaseCallbackHandler):
     """Collects tool calls and token usage while the graph runs, then logs once.
 
@@ -173,6 +209,8 @@ class TurnTracker(BaseCallbackHandler):
         self.input_tokens = 0
         self.output_tokens = 0
         self.recovered_empty_reply = False
+        # counts only, never block contents
+        self.blocks = {"products": 0, "chips": 0, "room": 0, "preview": 0}
         self._lock = threading.Lock()
         self._open_tools: dict = {}
 
@@ -216,7 +254,28 @@ class TurnTracker(BaseCallbackHandler):
     def on_llm_error(self, error, **kwargs):
         record_gemini_error("chat", getattr(error, "code", None))
 
+    def usage_only(self) -> "TokenUsageOnly":
+        """A callback for side calls: their tokens join this turn, their errors do not."""
+        return TokenUsageOnly(self)
+
     # completion
+    _CORE_BLOCKS = ("products", "chips", "room", "preview")
+
+    def _block_counts(self) -> dict:
+        """The 4 core block counts, always, then any other block count that is non-zero
+        (turn parts add their own keys). Counts only, never names."""
+        counts = {k: int(self.blocks.get(k, 0)) for k in self._CORE_BLOCKS}
+        for key, value in self.blocks.items():
+            if key in counts or not isinstance(key, str):
+                continue
+            try:
+                value = int(value or 0)
+            except (TypeError, ValueError):
+                continue    # a part's bad count never breaks the turn line
+            if value:
+                counts[key] = value
+        return counts
+
     def finish(self, status: str, error: Optional[BaseException] = None) -> dict:
         elapsed = time.monotonic() - self.started
         record_latency(elapsed)
@@ -237,6 +296,7 @@ class TurnTracker(BaseCallbackHandler):
                        "total": self.input_tokens + self.output_tokens},
             "hasImage": self.has_image,
             "recoveredEmptyReply": self.recovered_empty_reply,
+            "blocks": self._block_counts(),
         }
         if error is not None:
             entry["errorType"] = type(error).__name__  # never the message: it may echo input

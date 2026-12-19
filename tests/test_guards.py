@@ -181,9 +181,9 @@ class _FakeModel:
 @pytest.fixture
 def chat(monkeypatch):
     seen = {}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.setdefault("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.setdefault("history", history))
 
     def fake_invoke(state, config=None):
         seen["config"] = config
@@ -195,14 +195,15 @@ def chat(monkeypatch):
 
 def test_empty_reply_is_recovered(chat, monkeypatch):
     monkeypatch.setattr(orchestrator, "model", _FakeModel(reply="Nothing matched yet — what style do you like?"))
-    reply = orchestrator.process_message("anon:x", "show me abstract art")
+    reply = orchestrator.process_message("anon:x", "show me abstract art")["response"]
     assert reply == "Nothing matched yet — what style do you like?"
     assert chat["history"][-1].content == reply  # no blank turn saved
 
 
 def test_empty_reply_falls_back_when_recovery_fails(chat, monkeypatch):
     monkeypatch.setattr(orchestrator, "model", _FakeModel(error=RuntimeError("quota")))
-    assert orchestrator.process_message("anon:x", "hi") == orchestrator._FALLBACK_REPLY
+    assert orchestrator.process_message("anon:x", "hi") == {
+        "response": orchestrator._FALLBACK_REPLY, "blocks": [], "title": None}
 
 
 def test_user_id_is_passed_to_the_graph_config(chat, monkeypatch):

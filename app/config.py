@@ -96,6 +96,52 @@ MAX_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GENERATIONS_PER_DAY", "20"))
 # more accounts; this one bounds the total spend.
 MAX_GLOBAL_GENERATIONS_PER_DAY: int = int(os.getenv("MAX_GLOBAL_GENERATIONS_PER_DAY", "200"))
 
+# Reply blocks (app/agent/blocks.py): product cards and suggestion chips sent
+# next to the text reply, with a prompt that leaves the showing to the cards.
+# Off = today's prompt and `blocks: []`. Kill switch for the feature.
+CHAT_BLOCKS_ENABLED: bool = os.getenv("CHAT_BLOCKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_flag(name: str, default: bool = False) -> bool:
+    """An on/off env var, parsed like CHAT_BLOCKS_ENABLED. Feature tracks define their
+    flags with it in their own modules, so config.py is not a shared edit."""
+    return os.getenv(name, "true" if default else "false").strip().lower() in (
+        "1", "true", "yes", "on")
+
+# Where wall previews are rendered (visualization_service.preview_source).
+# "measured" (default) measures the room and pastes the artwork at its real size, and falls
+# back to "gemini" (a Gemini image edit) when it cannot. A real-time AR source plugs in later.
+# An unknown value logs a warning and uses gemini.
+PREVIEW_SOURCE: str = os.getenv("PREVIEW_SOURCE", "measured").strip().lower()
+
+# Vision model that measures the room for the measured source. Keep temperature-0 stable
+# models only: smaller models varied 2x between runs.
+MEASURE_MODEL: str = os.getenv("MEASURE_MODEL", "gemini-pro-latest")
+# Estimated USD of the one vision call that measures a room (cost ledger).
+MEASURE_COST: float = float(os.getenv("MEASURE_COST", "0.01"))
+# HTTP timeout in seconds for one measuring call, so a hung call does not hold a worker.
+MEASURE_TIMEOUT_S: float = float(os.getenv("MEASURE_TIMEOUT_S", "40"))
+# Daily caps on paid measurements started ahead of a preview (counted in-process, reset at
+# UTC midnight). A prefetch no preview uses is not in the generations caps, so these bound it.
+MEASURE_PREFETCH_PER_USER_DAY: int = int(os.getenv("MEASURE_PREFETCH_PER_USER_DAY", "20"))
+MEASURE_PREFETCH_SITE_DAY: int = int(os.getenv("MEASURE_PREFETCH_SITE_DAY", "2000"))
+# Measured source: also blend the pasted art with a Gemini image call (guarded; costs one
+# image call). Off by default, the relight was unreliable.
+MEASURED_RELIGHT: bool = os.getenv("MEASURED_RELIGHT", "false").strip().lower() in ("1", "true", "yes", "on")
+# Speed knobs for the measuring call (app/services/measure_options.py). The defaults send
+# today's call exactly; scripts/bench_measure.py decides whether any other value is worth it.
+# Thinking effort of the measure call: minimal|low|medium|high, or an integer token budget
+# ("" = the model's default).
+MEASURE_THINKING: str = os.getenv("MEASURE_THINKING", "").strip()
+# Long edge in pixels of the photo the model sees (snapping always runs at full size).
+MEASURE_INPUT_PX: int = int(os.getenv("MEASURE_INPUT_PX", "1600"))
+# Gemini media resolution for the photo: low|medium|high ("" = the model's default).
+MEASURE_MEDIA_RESOLUTION: str = os.getenv("MEASURE_MEDIA_RESOLUTION", "").strip().lower()
+# Ask for the answer through a JSON response schema (and short labels) instead of prompt-only.
+MEASURE_SCHEMA: bool = os.getenv("MEASURE_SCHEMA", "false").strip().lower() in ("1", "true", "yes", "on")
+# Parallel measuring calls whose median is used (clamped to 1..5; each one is paid).
+MEASURE_ENSEMBLE: int = int(os.getenv("MEASURE_ENSEMBLE", "1"))
+
 # How many past conversation turns to keep in history sent to the model.
 MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "20"))
 
@@ -131,6 +177,8 @@ INDEX_SOLD_GRACE_DAYS:  float = float(os.getenv("INDEX_SOLD_GRACE_DAYS", "0"))
 IMAGE_MODEL:  str = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
 VISION_MODEL: str = os.getenv("VISION_MODEL", "gemini-2.5-flash")
 AGENT_MODEL:  str = os.getenv("AGENT_MODEL", "gemini-2.5-flash")
+# Text model that writes the chat's short title (app/agent/titles.py). Empty = AGENT_MODEL.
+TITLE_MODEL:  str = os.getenv("TITLE_MODEL", "").strip() or AGENT_MODEL
 
 # Interactive API docs (/docs, /redoc, /openapi.json) are off unless this is
 # explicitly enabled (local development only).

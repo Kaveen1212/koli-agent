@@ -54,6 +54,11 @@ from app.services.backend_client import (
     changes_page,
     products_by_ids,
 )
+from app.services.colour_service import (
+    CHAT_COLOUR_MATCH_ENABLED,
+    INDEX_PALETTE_MAX_PER_RUN,
+    fill_palettes,
+)
 from app.services.embedding_service import embed_artwork_image, embed_artwork_text
 
 logger = logging.getLogger(__name__)
@@ -481,7 +486,11 @@ def index_catalog(max_embeds: int = INDEX_MAX_PER_RUN) -> dict:
             return {**_new_stats(), "skipped": "another indexer holds the lock"}
         try:
             conn.commit()
-            return sync(PgStore(conn), max_embeds)
+            stats = sync(PgStore(conn), max_embeds)
+            # taste-colour: a few palettes per pass, under the same lock. Off: no new SQL.
+            if CHAT_COLOUR_MATCH_ENABLED:
+                stats["palettes"] = fill_palettes(conn, INDEX_PALETTE_MAX_PER_RUN)
+            return stats
         finally:
             try:
                 conn.rollback()
