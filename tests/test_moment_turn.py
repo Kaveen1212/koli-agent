@@ -34,9 +34,9 @@ ROOM = {"palette": [{"name": "Clay", "hex": "#b5653b"}], "light": "Soft", "style
 def turn(monkeypatch):
     """A turn whose model calls the given tools and answers with `reply`."""
     seen = {"tools": [], "reply": "Here they are.\nCHIPS: More like these | Cheaper"}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     monkeypatch.setattr(orchestrator, "load_focus", lambda pid: None)
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", True)
     monkeypatch.setattr(turn_parts, "_parts", lambda: (moments_part,))

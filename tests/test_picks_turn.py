@@ -39,9 +39,9 @@ def _tool(name, output, call_id):
 @pytest.fixture
 def turn(monkeypatch):
     seen = {"earlier": [], "tools": [], "reply": "Hi"}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: list(seen["earlier"]))
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession(list(seen["earlier"])))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
 
     def fake_invoke(state, config=None):
         extra = []
@@ -110,7 +110,7 @@ def test_blocks_off_sends_nothing_and_keeps_the_text(turn, monkeypatch):
     turn["tools"] = [("compare_works", COMPARE)]
     turn["reply"] = "| a | b |\nI'd pick a."
     out = orchestrator.process_message("u1", "a or b?")
-    assert out == {"response": "| a | b |\nI'd pick a.", "blocks": []}
+    assert out == {"response": "| a | b |\nI'd pick a.", "blocks": [], "title": None}
 
 
 def test_flags_off_leave_the_turn_alone(turn, monkeypatch):

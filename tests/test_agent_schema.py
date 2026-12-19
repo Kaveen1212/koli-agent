@@ -50,7 +50,7 @@ def test_migration_is_the_single_head():
     from alembic.script import ScriptDirectory
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["a05c3f9e1b27"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["a06b8d2f4c19"]
 
 
 def test_a04_follows_a01_and_adds_the_feed_columns_and_state_table():

@@ -182,11 +182,11 @@ def test_clean_title_clips_before_replacing():
 @pytest.fixture
 def turn(monkeypatch):
     seen = {"prompts": []}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([
         HumanMessage(content="earlier", id="old"), _call("search_art", "c0"),
-        _tool("search_art", [_card(7)], "c0"), AIMessage(content="earlier reply")])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+        _tool("search_art", [_card(7)], "c0"), AIMessage(content="earlier reply")]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     seen["reply"] = "Two calm pieces for a quiet room.\nCHIPS: Smaller ones | Warmer tones"
 
     def fake_invoke(state, config=None):
@@ -203,7 +203,7 @@ def turn(monkeypatch):
 def test_flag_off_keeps_todays_reply_prompt_and_history(turn, monkeypatch):
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
     out = orchestrator.process_message("anon:x", "calm art")
-    assert out == {"response": turn["reply"], "blocks": []}
+    assert out == {"response": turn["reply"], "blocks": [], "title": None}
     assert turn["prompts"] == [SYSTEM_PROMPT]
     assert turn["history"][-1].content == turn["reply"]
 
@@ -227,7 +227,7 @@ def test_flag_off_still_strips_an_echoed_cards_note(turn, monkeypatch):
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
     turn["reply"] = 'The first one is lovely.\n[Shown as cards: p1 "Title 1"]'
     out = orchestrator.process_message("anon:x", "the first one")
-    assert out == {"response": "The first one is lovely.", "blocks": []}
+    assert out == {"response": "The first one is lovely.", "blocks": [], "title": None}
     assert turn["history"][-1].content == "The first one is lovely."
 
 

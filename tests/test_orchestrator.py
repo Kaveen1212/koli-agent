@@ -52,8 +52,8 @@ def turn_log():
 @pytest.fixture
 def saves(monkeypatch):
     saved = []
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history", lambda uid, h: saved.append(h))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session", lambda uid, h, **_k: saved.append(h))
     return saved
 
 
@@ -102,7 +102,7 @@ def test_steps_reach_the_caller_and_the_reply_is_unchanged(monkeypatch, saves):
     monkeypatch.setattr(orchestrator.graph, "invoke", fake_invoke)
     out = orchestrator.process_message("u1", "hi", image_url="https://x.example/r.jpg",
                                        on_step=rows.append)
-    assert out == {"response": "Here you go.", "blocks": []}
+    assert out == {"response": "Here you go.", "blocks": [], "title": None}
     assert rows[0]["label"] == "Looking at your photo" and len(saves) == 1
 
 

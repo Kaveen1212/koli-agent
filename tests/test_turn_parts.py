@@ -49,11 +49,12 @@ def _tool(name, output, call_id):
 @pytest.fixture
 def turn(monkeypatch):
     seen = {"reply": "Two calm pieces.\nCHIPS: Smaller ones | Warmer tones"}
-    monkeypatch.setattr(orchestrator, "_load_history",
-                        lambda _uid: [HumanMessage(content="earlier", id="old"),
-                                      AIMessage(content="earlier reply")])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session",
+                        lambda _uid: orchestrator.StoredSession([
+                            HumanMessage(content="earlier", id="old"),
+                            AIMessage(content="earlier reply")]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     monkeypatch.setattr(focus, "load_focus", lambda pid: WORK if pid == "c1" else None)
     monkeypatch.setattr(orchestrator, "load_focus", focus.load_focus)
 

@@ -32,7 +32,7 @@ koli-agent  (app/routers/agent.py → app/agent/orchestrator.py)
    ├─► backend /v1/internal/products/* (product facts, change feed)
    └─► Postgres schema `agent` (vectors, chat history, generations)
    ▼
-{"response": "<text>", "blocks": [...]}  →  backend {reply, blocks, sessionId}  →  bubble + cards/chips
+{"response": "<text>", "blocks": [...], "title": "<chat title>"|null}  →  backend {reply, blocks, sessionId, title?}  →  bubble + cards/chips, header subtitle
 ```
 
 `blocks` holds a `room` card, a wall `preview`, `products` cards and `chips`, built in code
@@ -93,8 +93,11 @@ login, rate limits and quotas live.
    and `[Shown as cards: id "title"; ...]` so the next turn can refer to them; blocks
    themselves are not stored. The reply text is made plain text (markdown stripped) and,
    when there are product cards, list items that name a card are dropped; history stores that text.
-9. With a focus, the saved user message gets `[Viewing: id "title"]` appended. History is
-   trimmed and upserted. The agent returns `{"response": reply, "blocks": [...]}`.
+9. With a focus, the saved user message gets `[Viewing: id "title"]` appended. The chat
+   title call started next to the model loop is collected (at most 3 s after the turn
+   started; see "chat-session"). History is trimmed and upserted, only if the session's
+   `generation` is still the one loaded in step 5 (a reset in between makes the save a no-op).
+   The agent returns `{"response": reply, "blocks": [...], "title": str|null}`.
    The backend sanitises `blocks` and ChatPanel renders the text as a plain text node with
    cards and chips under it.
 
@@ -108,7 +111,7 @@ one `data: <json>\n\n` frame per event (ASCII JSON):
 
 - `{"type":"step","id":"s1","label":"...","detail":"","state":"running"|"done"|"failed"}`; the same
   id updates a row; ids run `s1`, `s2`, … per turn.
-- then exactly one `{"type":"done","response":...,"blocks":[...]}` (what `/agent/message` returns)
+- then exactly one `{"type":"done","response":...,"blocks":[...],"title":...}` (what `/agent/message` returns)
   or `{"type":"error"}` (never any text: an exception message may echo the visitor's input).
 
 `app/routers/agent.py` runs the turn in the thread pool and hands frames to the event loop through
@@ -148,7 +151,8 @@ model or tool call then raises `TurnCancelled`: no history is saved and the turn
 |---|---|
 | `app/main.py` | FastAPI app, logging, CORS, `/static` mount, starts the indexer thread |
 | `app/routers/` | HTTP doors: `agent.py`, `uploads.py`, `visualize.py`, `metrics.py` |
-| `app/agent/orchestrator.py` | The LangGraph graph, history load/save, empty-reply recovery |
+| `app/agent/orchestrator.py` | The LangGraph graph, session load/save/reset, empty-reply recovery |
+| `app/agent/titles.py` | The chat's short AI title: one text call per chat, `tidy`, `CHAT_TITLES_ENABLED` |
 | `app/agent/prompts.py` | `SYSTEM_PROMPT`, the agent's rulebook; `SYSTEM_PROMPT_BLOCKS` when blocks are on |
 | `app/agent/blocks.py` | Reply blocks (room, preview, cards, chips) built from this turn's tool results |
 | `app/agent/focus.py` | The work whose page is open: facts from the backend, the per-turn note, the `[Viewing]` history note |
@@ -204,7 +208,10 @@ explain them. Empty results return a `note` telling the model what to say.
 - Table `agent.chat_sessions`, one row per user, id `session-{user_id}`.
 - `messages_json` holds LangChain message dicts (`messages_to_dict`).
 - Trimmed to the last `MAX_HISTORY_TURNS * 4` = 80 messages, cut at a `HumanMessage` so no
-  orphan tool message is sent. Saved with `INSERT … ON CONFLICT DO UPDATE`.
+  orphan tool message is sent. Saved with `INSERT … ON CONFLICT DO UPDATE … WHERE generation = :loaded`
+  (`_save_session`), so a turn that loaded before a reset writes nothing.
+- `title` (the chat's AI title, first one kept) and `generation` (bumped by each reset) sit on
+  the same row and are read in the same SELECT as the history (`_load_session`). See "chat-session".
 - The backend's `history` field from the browser is ignored; the agent's table is the truth.
 - A turn with a focus saves its user message with `[Viewing: id "title"]` at the end. The
   per-turn focus `SystemMessage` is not stored.
@@ -321,7 +328,7 @@ explain them. Empty results return a `note` telling the model what to say.
 | Table | Holds |
 |---|---|
 | `artwork_embeddings` | `artwork_id`, `text_vector`, `image_vector` (3072), `content_hash`, `sold_at` |
-| `chat_sessions` | One conversation per user (`messages_json`) |
+| `chat_sessions` | One conversation per user (`messages_json`, `title`, `generation`) |
 | `generations` | Every preview: type, inputs, status, `preview_url`, cost |
 | `room_uploads` | Uploads via `/images/upload`; `analysis_json` is never written |
 | `index_state` | Single row: change-feed cursor and resync times |
@@ -504,3 +511,38 @@ timeline), removes the chips, saves `[Shown as commission brief: id "title" for 
 history and logs `commission: 1` in the turn line. The shopper sends the brief from the card
 (backend `POST /v1/commissions`); the agent never sends it. `products.items[].artist` and the
 focus note now use the seller's display name (`backend_client.artist_name`).
+
+### chat-session
+
+Issues koli-agent #7 (new chat) and #8 (chat title). Migration `a06b8d2f4c19` adds
+`title TEXT NULL` and `generation INTEGER NOT NULL DEFAULT 0` to `agent.chat_sessions`. Apply it
+before deploying this code: every turn selects both columns.
+
+- **Reset.** `POST /agent/session/reset`, body `{user_id}` (1-128 chars, `extra="forbid"`, the same
+  key the backend sends on `/agent/message`), `Depends(require_service_token)`. Answers 204, also
+  when there is no row; 401/503 like every agent route; 422 for a bad body. `reset_session` clears
+  the row in place (messages `[]`, title NULL, generation + 1; no row: inserts one at generation 1)
+  rather than deleting it, so the generation survives. Logs the hashed key only. The backend calls
+  it from `POST /v1/chat/reset` (the chat's back button).
+- **Race.** A turn loads `generation` with the history and saves with
+  `ON CONFLICT (id) DO UPDATE … WHERE chat_sessions.generation = :gen RETURNING title`. A turn that
+  loaded before a reset (no row loads as generation 0, and a reset inserts 1) writes nothing and
+  returns `title: null`. Stop and disconnect already skip the save; the guard covers
+  `CHAT_STOP_ON_DISCONNECT=false` and backend timeouts.
+- **Title.** `CHAT_TITLES_ENABLED` (default **on**; kill switch) and `TITLE_MODEL` (empty =
+  `AGENT_MODEL`; `thinking_budget=0` only on "flash" models). When the session has no title and
+  the message has text, `_run_turn` starts `titles.start(message, tracker)` in its own 4-worker
+  pool right before the model loop: the first 500 characters of the typed text inside
+  `<message>` tags labelled as data, never the photo, `temperature=0.2`, `max_retries=0`,
+  3 s timeout, 24 output tokens. Only the `TurnTracker` is a callback, so its tokens join the
+  turn's usage line (a call that ends after the line is written is not counted) and it never
+  shows a step row. Before the save the turn collects it, waiting until 3 s after the turn
+  started at most. `tidy` keeps the first line, strips a "Title:" label, quotes, emoji and
+  control characters and edge punctuation, keeps 6 words and 48 characters at a word boundary,
+  capitalises the first letter, and drops anything that looks like an email, a URL or a phone
+  number (6+ digits). The first title saved wins (`COALESCE`). A failed, slow or dropped title
+  leaves it NULL and the next turn with text tries again; a photo-only message makes no call.
+  One `chat title: made|failed|timeout|skipped` log line per collected call, no text.
+- **Reply.** `title` is on every reply (`/agent/message` and the stream `done` frame): the stored
+  title, or `null` when there is none, the flag is off, or a reset skipped the save. The backend
+  sanitises it again and passes it to the storefront header.

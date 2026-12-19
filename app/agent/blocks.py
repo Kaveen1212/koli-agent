@@ -66,6 +66,7 @@ class PreviewBlock(TypedDict):
 class AgentResponse(TypedDict):
     response: str
     blocks: list[RoomBlock | PreviewBlock | ProductsBlock | ChipsBlock]
+    title: str | None  # the chat's AI title (app/agent/titles.py); None when it has none
 
 
 # Tools whose results are product cards (backend_client.to_card).

@@ -298,9 +298,9 @@ def _tool(name, output, call_id):
 @pytest.fixture
 def turn(monkeypatch):
     seen = {}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     monkeypatch.setattr(orchestrator, "load_focus", lambda pid: None)
 
     def fake_invoke(state, config=None):

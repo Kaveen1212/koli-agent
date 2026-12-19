@@ -10,10 +10,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from typing import Annotated, AsyncIterator, Awaitable, Callable, Literal, Optional
 
-from app.agent.orchestrator import process_message
+from app.agent.orchestrator import process_message, reset_session
 from app.agent.steps import TurnCancelled
 from app.config import INTERNAL_SERVICE_TOKEN, env_flag
-from app.observability import request_id_from
+from app.observability import request_id_from, user_key
 from app.security import require_service_token
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -110,6 +110,13 @@ class AgentRequest(BaseModel):
     # commission: (none planned)
 
 
+class ResetRequest(BaseModel):
+    """POST /agent/session/reset: the conversation key the backend sends on /agent/message."""
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+
+
 def _turn_kwargs(body: AgentRequest) -> dict:
     """The keyword arguments both routes pass to process_message for this body.
     `context` (the request's extra fields, for app/agent/turn_parts) only when non-empty,
@@ -177,7 +184,7 @@ async def send_message(
 
     # process_message does blocking DB + Gemini I/O; run it off the event loop
     # so one slow request doesn't stall all other users.
-    # {"response": text, "blocks": [...]}: see app/agent/blocks.py.
+    # {"response": text, "blocks": [...], "title": str|None}: see app/agent/blocks.py.
     if CHAT_STOP_ON_DISCONNECT:
         return await _message_until_disconnect(request, request_id, http_request.is_disconnected)
     return await run_in_threadpool(
@@ -194,7 +201,7 @@ async def send_message(
 # POST /agent/message/stream: same body (page included) and token as /agent/message. Answers
 # text/event-stream, one `data: <json>\n\n` frame per event:
 #   {"type":"step","id":"s1","label":"...","detail":"","state":"running"|"done"|"failed"}
-#   then exactly one {"type":"done","response":...,"blocks":[...]} or {"type":"error"}.
+#   then exactly one {"type":"done","response":...,"blocks":[...],"title":...} or {"type":"error"}.
 # The error frame never carries text: an exception message may echo the visitor's input.
 
 DISCONNECT_POLL_S = 0.5
@@ -234,7 +241,7 @@ async def _turn_frames(body: AgentRequest, request_id: str,
                                   **_turn_kwargs(body),
                                   on_step=lambda row: put(_frame(row)), cancel=cancel)
             final = _frame({"type": "done", "response": out["response"],
-                            "blocks": out["blocks"]})
+                            "blocks": out["blocks"], "title": out.get("title")})
         except TurnCancelled:
             logger.info("stream turn cancelled")
         except Exception as exc:
@@ -305,3 +312,13 @@ async def stream_message(
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
                  "X-Request-ID": request_id},
     )
+
+
+@router.post("/session/reset", status_code=204, dependencies=[Depends(require_service_token)])
+async def reset_chat_session(body: ResetRequest) -> Response:
+    """Start a new chat for this conversation key: empty history, no title. 204 also when
+    there was nothing to clear. A turn still running for the key saves nothing afterwards
+    (the row's generation moved on: orchestrator._save_session)."""
+    await run_in_threadpool(reset_session, body.user_id)
+    logger.info("chat session reset: user=%s", user_key(body.user_id))
+    return Response(status_code=204)

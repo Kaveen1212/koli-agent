@@ -162,7 +162,7 @@ def test_stream_sends_steps_then_exactly_one_done(monkeypatch):
     assert [f["type"] for f in frames] == ["step", "step", "done"]
     assert frames[1]["detail"] == "45 × 65 cm"
     assert frames[-1] == {"type": "done", "response": "Here it is.",
-                          "blocks": [{"type": "chips", "items": ["More"]}]}
+                          "blocks": [{"type": "chips", "items": ["More"]}], "title": None}
     assert res.text.isascii()
 
 

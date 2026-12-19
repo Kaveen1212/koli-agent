@@ -47,8 +47,8 @@ def _sample(name, labels=None):
 @pytest.fixture
 def fake_turn(monkeypatch):
     """A graph that "calls" a tool and a model through the real callback path."""
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history", lambda *_a: None)
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session", lambda *_a, **_k: None)
 
     def fake_invoke(state, config=None):
         tracker = config["callbacks"][0]
@@ -67,7 +67,7 @@ def fake_turn(monkeypatch):
 
 def test_one_json_line_per_turn_with_the_expected_shape(turn_lines, fake_turn):
     reply = orchestrator.process_message(RAW_USER, SECRET_TEXT, request_id="req-123")
-    assert reply == {"response": "Here you go.", "blocks": []}
+    assert reply == {"response": "Here you go.", "blocks": [], "title": None}
     assert len(turn_lines) == 1
     entry = json.loads(turn_lines[0])
     assert entry["event"] == "agent_turn"
@@ -94,8 +94,8 @@ def test_log_line_never_contains_the_raw_user_id_or_message(turn_lines, fake_tur
 
 def test_log_line_counts_blocks_but_never_names_a_card(turn_lines, monkeypatch):
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", True)
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history", lambda *_a: None)
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session", lambda *_a, **_k: None)
     card = {"id": "p1", "title": "Secret Card Title", "price": "10", "image_url": ""}
 
     def fake_invoke(state, config=None):
@@ -126,7 +126,7 @@ def test_user_key_is_stable_and_distinguishes_users():
 
 
 def test_failed_turn_is_logged_with_error_type_not_message(turn_lines, monkeypatch):
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
 
     def boom(state, config=None):
         raise RuntimeError(f"gemini said: {SECRET_TEXT}")
@@ -162,7 +162,7 @@ def test_agent_route_reads_and_echoes_x_request_id(turn_lines, fake_turn, monkey
                     headers={"X-Service-Token": "svc", "X-Request-ID": "backend-req-7"})
     assert r.status_code == 200
     assert r.headers["X-Request-ID"] == "backend-req-7"
-    assert r.json() == {"response": "Here you go.", "blocks": []}
+    assert r.json() == {"response": "Here you go.", "blocks": [], "title": None}
     assert json.loads(turn_lines[0])["requestId"] == "backend-req-7"
 
 

@@ -144,9 +144,9 @@ def _tool(name, output, call_id):
 @pytest.fixture
 def turn(monkeypatch):
     seen = {"reply": f"See how it sits. An AI preview.\nPREVIEW: {PREVIEW_URL}\nCHIPS: Try another"}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     card = {"id": "p1", "title": "Blue Hour", "price": "10", "image_url": ""}
 
     def fake_invoke(state, config=None):
@@ -184,7 +184,7 @@ def test_before_url_is_empty_when_the_room_photo_was_not_uploaded_here(turn, mon
 def test_flag_off_keeps_the_preview_line_and_sends_no_blocks(turn, monkeypatch):
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
     out = orchestrator.process_message("u1", "show it", image_url=ROOM_URL)
-    assert out == {"response": turn["reply"], "blocks": []}
+    assert out == {"response": turn["reply"], "blocks": [], "title": None}
 
 
 def test_turn_log_counts_room_and_preview_and_nothing_else(turn, monkeypatch):
@@ -436,9 +436,9 @@ def test_plain_text_links_headings_and_bullets():
 
 def test_flag_on_turn_returns_and_saves_the_tidy_text(monkeypatch):
     seen = {}
-    monkeypatch.setattr(orchestrator, "_load_history", lambda _uid: [])
-    monkeypatch.setattr(orchestrator, "_save_history",
-                        lambda _uid, history: seen.__setitem__("history", history))
+    monkeypatch.setattr(orchestrator, "_load_session", lambda _uid: orchestrator.StoredSession([]))
+    monkeypatch.setattr(orchestrator, "_save_session",
+                        lambda _uid, history, **_k: seen.__setitem__("history", history))
     cards = [{"id": f"p{i}", "title": t, "price": "10", "image_url": ""}
              for i, t in enumerate(REAL_TITLES)]
     monkeypatch.setattr(orchestrator.graph, "invoke", lambda state, config=None: {
@@ -453,7 +453,7 @@ def test_flag_on_turn_returns_and_saves_the_tidy_text(monkeypatch):
 
     monkeypatch.setattr(orchestrator, "CHAT_BLOCKS_ENABLED", False)
     off = orchestrator.process_message("u1", "grey drawings")
-    assert off == {"response": REAL_REPLY, "blocks": []}  # flag off: untouched
+    assert off == {"response": REAL_REPLY, "blocks": [], "title": None}  # flag off: untouched
 
 
 def test_gemini_source_forwards_size_framing_and_gen_type(monkeypatch):

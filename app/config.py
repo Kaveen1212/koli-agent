@@ -177,6 +177,8 @@ INDEX_SOLD_GRACE_DAYS:  float = float(os.getenv("INDEX_SOLD_GRACE_DAYS", "0"))
 IMAGE_MODEL:  str = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
 VISION_MODEL: str = os.getenv("VISION_MODEL", "gemini-2.5-flash")
 AGENT_MODEL:  str = os.getenv("AGENT_MODEL", "gemini-2.5-flash")
+# Text model that writes the chat's short title (app/agent/titles.py). Empty = AGENT_MODEL.
+TITLE_MODEL:  str = os.getenv("TITLE_MODEL", "").strip() or AGENT_MODEL
 
 # Interactive API docs (/docs, /redoc, /openapi.json) are off unless this is
 # explicitly enabled (local development only).

@@ -3,7 +3,9 @@ import json
 import base64
 import logging
 import threading
+import time
 import uuid
+from dataclasses import dataclass, field
 import httpx
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -18,6 +20,7 @@ from app.agent.blocks import (AgentResponse, cards_note, drop_card_list, own_ima
                               turn_tool_messages)
 from app.agent.focus import focus_note, load_focus, viewing_note, with_viewing_note
 from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_BLOCKS
+from app.agent import titles
 from app.agent.steps import StepEmitter, TurnCancelled
 from app.agent.tools import TOOLS
 from app.agent.turn_parts import (Turn, ordered_blocks, prompt_sections, run_after,
@@ -152,33 +155,72 @@ def _session_id(user_id: str) -> str:
     return f"session-{user_id}"
 
 
-def _load_history(user_id: str) -> list:
-    """Load conversation history from DB. Returns empty list if no session exists."""
+@dataclass
+class StoredSession:
+    """A user's chat row as one turn loaded it. `generation` is what the save checks."""
+    messages: list = field(default_factory=list)
+    generation: int = 0  # no row yet: 0, so a reset (which inserts 1) still beats the save
+    title: str | None = None
+
+
+def _load_session(user_id: str) -> StoredSession:
+    """History, generation and title in one SELECT. An empty session when there is no row."""
     db = SessionLocal()
     try:
-        session = db.execute(
-            text('SELECT messages_json FROM chat_sessions WHERE id = :id'),
+        row = db.execute(
+            text("SELECT messages_json, generation, title FROM chat_sessions WHERE id = :id"),
             {"id": _session_id(user_id)},
         ).mappings().first()
-        if session and session["messages_json"]:
-            return messages_from_dict(json.loads(session["messages_json"]))
-        return []
+        if not row:
+            return StoredSession()
+        messages = messages_from_dict(json.loads(row["messages_json"])) if row["messages_json"] else []
+        return StoredSession(messages, int(row["generation"] or 0), row["title"])
     finally:
         db.close()
 
 
-def _save_history(user_id: str, history: list) -> None:
-    """Atomically upsert conversation history (one row per user)."""
+def _save_session(user_id: str, history: list, *, generation: int,
+                  title: str | None = None) -> str | None:
+    """Upsert the history (one row per user), only while the row is still at the generation
+    this turn loaded: a reset in between bumps it, and then nothing is written. The first
+    title saved is kept. Returns the stored title, or None when nothing was written."""
     db = SessionLocal()
     try:
         messages_json = json.dumps(messages_to_dict(_trim_history(history)))
-        db.execute(text("""
-            INSERT INTO chat_sessions (id, user_id, messages_json)
-            VALUES (:id, :uid, :msgs)
+        row = db.execute(text("""
+            INSERT INTO chat_sessions (id, user_id, messages_json, title, generation)
+            VALUES (:id, :uid, :msgs, :title, :gen)
             ON CONFLICT (id) DO UPDATE
             SET messages_json = EXCLUDED.messages_json,
+                title = COALESCE(chat_sessions.title, EXCLUDED.title),
                 updated_at = now()
-        """), {"id": _session_id(user_id), "uid": user_id, "msgs": messages_json})
+            WHERE chat_sessions.generation = :gen
+            RETURNING title
+        """), {"id": _session_id(user_id), "uid": user_id, "msgs": messages_json,
+               "title": title, "gen": generation}).first()
+        db.commit()
+        if row is None:
+            logger.info("chat session: save skipped (reset)")
+            return None
+        return row[0]
+    finally:
+        db.close()
+
+
+def reset_session(user_id: str) -> None:
+    """Start a new chat: empty history, no title, generation + 1. The row is cleared in
+    place, not deleted, so a turn still running cannot re-create it with the old history."""
+    db = SessionLocal()
+    try:
+        db.execute(text("""
+            INSERT INTO chat_sessions (id, user_id, messages_json, title, generation)
+            VALUES (:id, :uid, '[]', NULL, 1)
+            ON CONFLICT (id) DO UPDATE
+            SET messages_json = '[]',
+                title = NULL,
+                generation = chat_sessions.generation + 1,
+                updated_at = now()
+        """), {"id": _session_id(user_id), "uid": user_id})
         db.commit()
     finally:
         db.close()
@@ -241,9 +283,11 @@ def process_message(user_id: str, message: str, image_url: str = None,
                     focus_id: str | None = None, on_step=None,
                     cancel: threading.Event | None = None,
                     context: dict | None = None) -> AgentResponse:
-    """One chat turn: {"response": text, "blocks": [...]} (blocks is [] unless
-    CHAT_BLOCKS_ENABLED). Emits exactly one JSON log line (observability.TurnTracker)
-    whether it succeeds or raises; the line carries no message text or raw ids.
+    """One chat turn: {"response": text, "blocks": [...], "title": str|None} (blocks is []
+    unless CHAT_BLOCKS_ENABLED; title is the chat's AI title, None with CHAT_TITLES_ENABLED
+    off, before one is made, or when a reset skipped the save). Emits exactly one JSON log
+    line (observability.TurnTracker) whether it succeeds or raises; the line carries no
+    message text or raw ids.
     `focus_id` is the product id of the page the shopper has open (format-checked by
     the router), or None. Both routes pass it.
 
@@ -299,8 +343,10 @@ def _prefetch_measurement(config: dict, image_url: str) -> None:
 def _run_turn(user_id: str, message: str, image_url: str | None,
               tracker: TurnTracker, steps: StepEmitter | None = None,
               focus_id: str | None = None, context: dict | None = None) -> AgentResponse:
+    started = time.monotonic()
     context = context or {}
-    history = _load_history(user_id)
+    session = _load_session(user_id)
+    history = session.messages
     # The work whose page is open: facts from the backend, never from the request.
     # None for no page, an unknown or unpublished work, or a backend that is down.
     focus = load_focus(focus_id)
@@ -343,6 +389,11 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
         steps.check_cancel()  # stopped already: start no paid measurement
     if image_url and image_url.startswith(("http://", "https://", "/uploads/")):
         _prefetch_measurement(config, image_url)
+    # The chat's title, alongside the turn: typed text only (never user_msg, which may carry
+    # the photo), only the tracker as callback. None for a photo-only message.
+    title_call = None
+    if titles.CHAT_TITLES_ENABLED and not session.title:
+        title_call = titles.start(message, tracker)
     result = graph.invoke({"messages": history}, config=config)
     last_msg = result["messages"][-1]
     # History may hold `[Shown as cards: ...]` notes even with the flag off (kill
@@ -399,5 +450,7 @@ def _run_turn(user_id: str, message: str, image_url: str | None,
 
     if steps is not None:
         steps.check_cancel()  # the caller left during the last call: save nothing
-    _save_history(user_id, history)
-    return {"response": reply, "blocks": blocks}
+    title = titles.collect(title_call, started + titles.TITLE_WAIT_S)
+    stored = _save_session(user_id, history, generation=session.generation, title=title)
+    return {"response": reply, "blocks": blocks,
+            "title": stored if titles.CHAT_TITLES_ENABLED else None}
