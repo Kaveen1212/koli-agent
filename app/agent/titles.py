@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 CHAT_TITLES_ENABLED: bool = env_flag("CHAT_TITLES_ENABLED", default=True)
 
 TITLE_WAIT_S = 3.0     # the turn waits for the title until this long after it started
+# The Gemini API refuses a request deadline under 10 s (400 INVALID_ARGUMENT), so the HTTP
+# timeout cannot be the wait budget. A call still running when the turn stops waiting
+# finishes in the pool and its result is dropped; the next turn tries again.
+TITLE_HTTP_TIMEOUT_S = 10.0
 MAX_INPUT_CHARS = 500  # of the visitor's message sent to the title model
 MAX_WORDS = 6
 MAX_CHARS = 48
@@ -35,7 +39,7 @@ def _make_model() -> ChatGoogleGenerativeAI:
     # thinking_budget=0 is valid on flash models only; Pro-class models refuse it.
     extra = {"thinking_budget": 0} if "flash" in TITLE_MODEL.lower() else {}
     return ChatGoogleGenerativeAI(model=TITLE_MODEL, google_api_key=GEMINI_API_KEY,
-                                  temperature=0.2, max_retries=0, timeout=TITLE_WAIT_S,
+                                  temperature=0.2, max_retries=0, timeout=TITLE_HTTP_TIMEOUT_S,
                                   max_output_tokens=24, **extra)
 
 

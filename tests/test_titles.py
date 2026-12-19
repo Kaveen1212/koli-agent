@@ -328,3 +328,10 @@ def test_stream_done_frame_carries_the_title(monkeypatch, title):
                                json={"user_id": "u1", "message": "hi"})
     done = json.loads(res.text.strip().split("\n\n")[-1][len("data: "):])
     assert done == {"type": "done", "response": "Hi.", "blocks": [], "title": title}
+
+
+def test_http_timeout_meets_the_gemini_minimum():
+    # Gemini answers 400 "Minimum allowed deadline is 10s" to anything shorter, which failed
+    # every title call in the live check (2026-12-19).
+    assert titles.TITLE_HTTP_TIMEOUT_S >= 10
+    assert titles.model.timeout >= 10
